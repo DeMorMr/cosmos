@@ -1,0 +1,2 @@
+-keep class com.cosmos.kt.data.CosmosCore { *; }
+-dontwarn org.slf4j.**

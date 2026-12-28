@@ -1,0 +1,22 @@
+# Build artifacts
+**/target/
+**/build/
+**/.gradle/
+**/.idea/
+*.apk
+*.aab
+*.exe
+*.pdb
+
+# Local config, secrets, caches, logs
+**/local.properties
+*.keystore
+*.jks
+desktop/cache/
+desktop/assets/gifs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

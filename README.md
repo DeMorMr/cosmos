@@ -1,0 +1,111 @@
+<div align="center">
+
+<img src="docs/media/logo-star.gif" width="84" alt="Cosmos" />
+
+<br />
+
+<img src="docs/media/title-cosmos.png" height="44" alt="cosmos" />
+
+<p>Аудиоплеер для Windows (x64) и Android (arm64-v8a). Работает без токенов и аккаунтов.</p>
+
+<p>
+  <img src="docs/media/badge-windows-x64.png" height="28" alt="Windows x64" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/media/badge-android-arm64.png" height="28" alt="Android arm64-v8a" />
+  <br />
+  <img src="docs/media/badge-desktop-gpui.png" height="28" alt="Desktop Rust + GPUI" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/media/badge-mobile-kotlin.png" height="28" alt="Mobile Kotlin + Compose" />
+</p>
+
+</div>
+
+<p><img src="docs/media/divider.png" width="100%" alt="" /></p>
+
+<p><img src="docs/media/section-features.png" height="30" alt="Возможности" /></p>
+
+<p><img src="docs/media/sub-wave.png" height="22" alt="«Моя волна», подборки и поиск" /></p>
+
+- **«Моя волна»** — поток рекомендаций с защитой от повторов и чередованием артистов.
+- **Поиск** по трекам, исполнителям, альбомам и плейлистам.
+- **Поиск по строчке текста (Genius)** на русском и английском.
+- **Подборки и чарты** на главном экране с кэшированием в SQLite.
+
+<br />
+
+<p><img src="docs/media/sub-automix.png" height="22" alt="AutoMix и эквалайзер" /></p>
+
+- **Две деки на ПК:** кроссфейд между треками (4–12 с).
+- **EQ-сведение баса (160 Гц)** при переходе между треками.
+- **Key Match:** подстройка питча уходящего трека под тональность следующего (±3 полутона).
+- **Переход по тихому аутро** и опциональный микро-статтер.
+- **10-полосный стерео-EQ** (32 Гц – 16 кГц) на biquad-фильтрах в ПК и Android-версии.
+
+<br />
+
+<p><img src="docs/media/sub-lyrics.png" height="22" alt="Тексты и Discord Rich Presence" /></p>
+
+- **Синхронный текст (LRC):** подсветка строки, автоскролл и перемотка по клику.
+- **Фильтрация совпадений** по артисту, названию, версии и длительности.
+- **MusicBrainz:** релиз, год, лейбл и ISRC с локальным кэшем.
+- **Discord Rich Presence:** статус с прогрессом трека, режимами отображения и приглашениями.
+
+<br />
+
+<p><img src="docs/media/sub-offline.png" height="22" alt="Оффлайн и перенос библиотеки" /></p>
+
+- **Загрузки MP3 (128 / 192 / 320k)** для прослушивания без сети.
+- **Перенос через `cosmos://` и QR-код:** экспорт/импорт любимых треков и плейлистов.
+- **Обновления через GitHub Releases** и создание ярлыков в меню Пуск / на рабочем столе (в настройках ПК-версии).
+- **Фоновый декодер на ПК** с кольцевым буфером для стабильного воспроизведения по Bluetooth.
+
+<br />
+
+<p><img src="docs/media/sub-android.png" height="22" alt="Android-клиент" /></p>
+
+Kotlin + Jetpack Compose + Media3/ExoPlayer поверх общего Rust-ядра (`cosmos-core`, JNI):
+
+- Фоновый рендер на `GLSurfaceView` с `EvenOdd`-вырезами.
+- Анимация логотипа в отдельном `SurfaceView`.
+- Адаптивное разрешение буфера (`1/3` от ширины экрана).
+- Поддержка уведомлений и экрана блокировки (`MediaSession`).
+
+<p><img src="docs/media/divider.png" width="100%" alt="" /></p>
+
+<p><img src="docs/media/section-structure.png" height="30" alt="Структура" /></p>
+
+```text
+cosmos/
+├── desktop/        # ПК-версия (Rust + GPUI 0.3.0 + D3D11 + Rodio/Symphonia)
+├── android/        # Android-версия (Kotlin + Jetpack Compose + Media3 + Rust JNI)
+│   └── core/       # Общее Rust-ядро (libcosmos_core.so)
+└── docs/media/     # Логотип и медиафайлы
+```
+
+<p><img src="docs/media/divider.png" width="100%" alt="" /></p>
+
+<p><img src="docs/media/section-build.png" height="30" alt="Сборка" /></p>
+
+<p><img src="docs/media/sub-build-win.png" height="22" alt="Windows (x64)" /></p>
+
+```powershell
+cd desktop
+cargo build --release
+```
+
+Бинарник: `desktop/target/release/cosmos-gpui.exe`.
+
+<br />
+
+<p><img src="docs/media/sub-build-android.png" height="22" alt="Android (arm64-v8a)" /></p>
+
+```powershell
+cd android/core
+cargo build --target aarch64-linux-android --release
+Copy-Item -Force target/aarch64-linux-android/release/libcosmos_core.so ../app/src/main/jniLibs/arm64-v8a/libcosmos_core.so
+
+cd ..
+.\gradlew.bat assembleRelease
+```
+
+> В `android/app/build.gradle.kts` для локальной сборки стоит `debug`-подпись. Для публичного релиза подключите свой release keystore.

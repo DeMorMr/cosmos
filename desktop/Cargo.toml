@@ -1,0 +1,51 @@
+[package]
+name = "cosmos-gpui"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui_renderer_d3d11 = "0.3.0"
+rodio = { version = "0.23.0", features = ["mp3", "mp4", "flac", "symphonia-aac"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+urlencoding = "2"
+futures-util = "0.3"
+bytes = "1"
+dirs = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+souvlaki = "0.8"
+raw-window-handle = "0.6"
+rand = "0.8"
+smallvec = "1"
+parking_lot = "0.12"
+async-channel = "2"
+flate2 = "1"
+base64 = "0.23"
+qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
