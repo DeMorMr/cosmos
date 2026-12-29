@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 
 const MAX_INFLATED_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LINK_B64_BYTES: usize = 512 * 1024;
-const MAX_TRACK_IDS: usize = 1000;
+const MAX_TRACK_IDS: usize = 5000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactPlaylist {

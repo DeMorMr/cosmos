@@ -998,7 +998,7 @@ pub async fn fetch_tracks_by_ids(client: &Client, ids: &[String]) -> Vec<Track> 
             .map(|s| s.trim().trim_start_matches("sc_").to_string())
             .filter(|s| !s.is_empty() && s.len() <= 16 && s.chars().all(|c| c.is_ascii_digit()))
             .filter(|s| seen.insert(s.clone()))
-            .take(500)
+            .take(5000)
             .collect()
     };
     if clean.is_empty() {
@@ -1008,26 +1008,28 @@ pub async fn fetch_tracks_by_ids(client: &Client, ids: &[String]) -> Vec<Track> 
         return vec![];
     };
 
-    let futs = clean.chunks(40).map(|chunk| {
-        let c = client.clone();
-        let cid_c = cid.clone();
-        let joined = chunk.join(",");
-        async move {
-            let url = format!(
-                "https://api-v2.soundcloud.com/tracks?ids={}&client_id={}",
-                joined, cid_c
-            );
-            let Some(Value::Array(arr)) = sc_get_json(&c, &url).await else {
-                return vec![];
-            };
-            parse_and_cache_tracks(&arr, arr.len()).await
-        }
-    });
-
     let mut by_id: HashMap<String, Track> = HashMap::new();
-    for batch in join_all(futs).await {
-        for t in batch {
-            by_id.insert(t.active_source.id.clone(), t);
+    let chunks: Vec<&[String]> = clean.chunks(40).collect();
+    for wave in chunks.chunks(4) {
+        let futs = wave.iter().map(|chunk| {
+            let c = client.clone();
+            let cid_c = cid.clone();
+            let joined = chunk.join(",");
+            async move {
+                let url = format!(
+                    "https://api-v2.soundcloud.com/tracks?ids={}&client_id={}",
+                    joined, cid_c
+                );
+                let Some(Value::Array(arr)) = sc_get_json(&c, &url).await else {
+                    return vec![];
+                };
+                parse_and_cache_tracks(&arr, arr.len()).await
+            }
+        });
+        for batch in join_all(futs).await {
+            for t in batch {
+                by_id.insert(t.active_source.id.clone(), t);
+            }
         }
     }
     // Preserve original ordering from the shared link

@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 
 const MAX_INFLATED_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_TRACK_IDS: usize = 1000;
+const MAX_LINK_B64_BYTES: usize = 512 * 1024;
+const MAX_TRACK_IDS: usize = 5000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactPlaylist {
@@ -127,8 +128,12 @@ pub fn decode_cosmos_link(raw: &str) -> Result<CompactCosmosPayload, String> {
     }
 
     let json_bytes: Vec<u8> = if let Some(b64) = trimmed.strip_prefix("cosmos://v1/") {
+        let b64 = b64.trim();
+        if b64.len() > MAX_LINK_B64_BYTES {
+            return Err("Ссылка слишком большая".to_string());
+        }
         let data = URL_SAFE_NO_PAD
-            .decode(b64.trim())
+            .decode(b64)
             .map_err(|_| "Некорректная кодировка ссылки cosmos://".to_string())?;
         let mut dec = DeflateDecoder::new(data.as_slice()).take(MAX_INFLATED_BYTES + 1);
         let mut out = Vec::new();
@@ -139,8 +144,12 @@ pub fn decode_cosmos_link(raw: &str) -> Result<CompactCosmosPayload, String> {
         }
         out
     } else if let Some(b64) = trimmed.strip_prefix("cosmos://j1/") {
+        let b64 = b64.trim();
+        if b64.len() > MAX_LINK_B64_BYTES {
+            return Err("Ссылка слишком большая".to_string());
+        }
         let data = URL_SAFE_NO_PAD
-            .decode(b64.trim())
+            .decode(b64)
             .map_err(|_| "Некорректная кодировка ссылки cosmos://".to_string())?;
         if data.len() as u64 > MAX_INFLATED_BYTES {
             return Err("Ссылка слишком большая".to_string());
