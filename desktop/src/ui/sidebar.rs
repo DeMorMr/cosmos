@@ -60,27 +60,16 @@ fn skeuo_traffic_dot(
 fn import_nav_row(app: &CosmosApp, active: bool, cx: &mut Context<CosmosApp>) -> impl IntoElement {
     let icon_color = if active { c(WHITE) } else { c(TEXT_SECONDARY) };
     let text_color = if active { c(WHITE) } else { c(TEXT_SECONDARY) };
-    let shimmer_on = !app.import_menu_seen && !active;
+    let show_border = !app.import_menu_seen && !active;
 
-    // Current shader lumen color for the subtle first-visit shimmer
+    // 1px shader-tinted border shown strictly until the first visit to «Импорт»
     let lr = (app.vibe_cur_lumen[0].clamp(0.0, 1.0) * 255.0) as u32;
     let lg = (app.vibe_cur_lumen[1].clamp(0.0, 1.0) * 255.0) as u32;
     let lb = (app.vibe_cur_lumen[2].clamp(0.0, 1.0) * 255.0) as u32;
-    let base_rgb = (lr << 24) | (lg << 16) | (lb << 8);
-    let elapsed_ms = app.import_shimmer_started_at.elapsed().as_millis() as f32;
-    // Gentle 7s cycle: 1.5s soft diagonal sweep across the row + 5.5s calm rest
-    let cycle_sec = (elapsed_ms / 1000.0) % 7.0;
-    let sweep = if cycle_sec < 1.5 {
-        Some(cycle_sec / 1.5)
-    } else {
-        None
-    };
-    let orbit_angle = (elapsed_ms / 1000.0) * 0.9;
+    let border_col = c((lr << 24) | (lg << 16) | (lb << 8) | 0x99);
 
     div()
         .id("nav-import")
-        .relative()
-        .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
@@ -88,6 +77,7 @@ fn import_nav_row(app: &CosmosApp, active: bool, cx: &mut Context<CosmosApp>) ->
         .px(px(10.))
         .py(px(6.))
         .rounded(px(9.))
+        .when(show_border, |el| el.border_1().border_color(border_col))
         .cursor_pointer()
         .bg(if active { c(BG_NAV_ACTIVE) } else { c(0x00000000) })
         .hover(|s| {
@@ -105,82 +95,8 @@ fn import_nav_row(app: &CosmosApp, active: bool, cx: &mut Context<CosmosApp>) ->
         .on_click(cx.listener(|this, _, _, cx| {
             this.navigate(Route::Import, cx);
         }))
-        // Ultra-lightweight (<0.1% GPU) subtle 3D-feel contour glint + slow sweep line before first visit
-        .when(shimmer_on, |el| {
-            el.child(
-                gpui::canvas(
-                    |b, _, _| b,
-                    move |bounds, _, window, _| {
-                        let ox: f32 = bounds.origin.x.into();
-                        let oy: f32 = bounds.origin.y.into();
-                        let w: f32 = bounds.size.width.into();
-                        let h: f32 = bounds.size.height.into();
-                        if w < 10.0 || h < 8.0 {
-                            return;
-                        }
-                        // Whisper-thin translucent contour that gently breathes from shifting sides
-                        let rim_alpha = (((orbit_angle.sin() * 0.5 + 0.5) * 0.16 + 0.08) * 255.0) as u32;
-                        let rim_color = c(base_rgb | rim_alpha);
-                        let dx = orbit_angle.cos() * 1.2;
-                        let dy = orbit_angle.sin() * 0.8;
-                        window.paint_quad(
-                            gpui::outline(
-                                gpui::Bounds::new(
-                                    gpui::point(px(ox + 0.5 + dx * 0.25), px(oy + 0.5 + dy * 0.25)),
-                                    gpui::size(px(w - 1.0), px(h - 1.0)),
-                                ),
-                                rim_color,
-                                gpui::BorderStyle::Solid,
-                            )
-                            .corner_radii(px(9.)),
-                        );
-
-                        // Soft blurred-feel multi-band sheen sweeping across the text once every 7s
-                        if let Some(t) = sweep {
-                            // Smooth cubic ease
-                            let e = t * t * (3.0 - 2.0 * t);
-                            let cx_pos = ox - 28.0 + e * (w + 56.0);
-                            let bands: [(f32, f32, u32); 3] = [
-                                (34.0, 0.0, 0x16),
-                                (18.0, 0.0, 0x2c),
-                                (8.0, 0.0, 0x42),
-                            ];
-                            for (bw, _, alpha) in bands {
-                                let x0 = (cx_pos - bw * 0.5).max(ox);
-                                let x1 = (cx_pos + bw * 0.5).min(ox + w);
-                                if x1 > x0 {
-                                    window.paint_quad(
-                                        gpui::fill(
-                                            gpui::Bounds::new(
-                                                gpui::point(px(x0), px(oy + 1.0)),
-                                                gpui::size(px(x1 - x0), px(h - 2.0)),
-                                            ),
-                                            c(base_rgb | alpha),
-                                        )
-                                        .corner_radii(px(4.)),
-                                    );
-                                }
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0(),
-            )
-        })
         .child(icons::icon(icons::IMPORT_IN, 15.0, icon_color))
         .child(div().flex_1().child("Импорт"))
-        .when(shimmer_on, |el| {
-            el.child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(c(base_rgb | 0xd8)),
-            )
-        })
 }
 
 fn nav_row(

@@ -1,11 +1,11 @@
 use crate::icons;
 use crate::ui::app::{
-    CosmosApp, ImportDest, ImportFieldFocus, ImportKind, ImportPlatform, ImportStatus, Route,
+    CosmosApp, ImportDest, ImportFieldFocus, ImportKind, ImportPlatform, ImportStatus,
 };
 use crate::ui::theme::{
     btn_primary_style, btn_secondary_style, c, BG_SURFACE, BG_SURFACE_HOVER, DANGER, SUCCESS,
-    SURFACE_2, SURFACE_3, TEXT_DARK, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TYPE_CAPTION,
-    TYPE_PAGE, TYPE_SUB, WHITE,
+    SURFACE_2, SURFACE_3, TEXT_DARK, TEXT_MUTED, TEXT_SECONDARY, TYPE_CAPTION, TYPE_PAGE,
+    TYPE_SUB, WHITE,
 };
 use gpui::{div, prelude::*, px, Context, FontWeight, MouseButton, SharedString};
 
@@ -281,9 +281,24 @@ fn status_banner(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> Option<impl In
                 .p(px(14.))
                 .rounded(px(12.))
                 .bg(c(0xffffff12))
-                .text_size(px(13.))
-                .text_color(c(TEXT_SECONDARY))
-                .child(msg.clone())
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(msg.clone()),
+                )
+                .child(
+                    btn_secondary_style(div().id("imp-cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_external_import(cx);
+                        }))
+                        .child("Остановить"),
+                )
                 .into_any_element(),
         ),
         ImportStatus::Done { message, open_route } => {

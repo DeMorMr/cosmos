@@ -401,7 +401,7 @@ impl Database {
     pub fn get_likes(&self) -> Result<Vec<Track>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt =
-            conn.prepare("SELECT track_json FROM likes ORDER BY created_at DESC LIMIT 500")?;
+            conn.prepare("SELECT track_json FROM likes ORDER BY created_at DESC LIMIT 5000")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut tracks = Vec::new();
         for r in rows.flatten() {

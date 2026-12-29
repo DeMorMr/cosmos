@@ -420,9 +420,8 @@ pub struct CosmosApp {
     pub analog_active_mirror_id: Option<String>,
     pub shortcut_status: Option<(bool, String)>,
 
-    // External Import page & first-visit sidebar shimmer state
+    // External Import page & first-visit sidebar border state
     pub import_menu_seen: bool,
-    pub import_shimmer_started_at: Instant,
     pub import_platform: ImportPlatform,
     pub import_dest: ImportDest,
     pub import_focus: Option<ImportFieldFocus>,
@@ -433,6 +432,7 @@ pub struct CosmosApp {
     pub import_ym_token: String,
     pub import_sp_pl_url: String,
     pub import_status: ImportStatus,
+    pub import_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub cloned_album_ids: HashSet<String>,
 }
 
@@ -621,9 +621,8 @@ impl CosmosApp {
             analog_candidates: Vec::new(),
             analog_active_mirror_id: None,
             import_menu_seen,
-            import_shimmer_started_at: Instant::now(),
             import_platform: ImportPlatform::None,
-            import_dest: ImportDest::Likes,
+            import_dest: ImportDest::NewPlaylist,
             import_focus: None,
             import_new_pl_name: String::new(),
             import_sc_user: String::new(),
@@ -632,6 +631,7 @@ impl CosmosApp {
             import_ym_token: String::new(),
             import_sp_pl_url: String::new(),
             import_status: ImportStatus::Idle,
+            import_cancel: None,
             cloned_album_ids: HashSet::new(),
         };
 
@@ -736,27 +736,6 @@ impl CosmosApp {
         window.focus(&app.focus_handle, cx);
         app.load_home_feed(cx);
         app.start_playback_loop(cx);
-        if !app.import_menu_seen {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(55))
-                        .await;
-                    let keep = this.update(cx, |app, cx| {
-                        if app.import_menu_seen {
-                            return false;
-                        }
-                        cx.notify();
-                        true
-                    });
-                    match keep {
-                        Ok(true) => {}
-                        _ => break,
-                    }
-                }
-            })
-            .detach();
-        }
         app
     }
 
@@ -1547,7 +1526,10 @@ impl CosmosApp {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let cleaned = text.trim().to_string();
+        let cleaned = match field {
+            ImportFieldFocus::YmToken => importer::extract_yandex_oauth_token(&text),
+            _ => text.trim().to_string(),
+        };
         match field {
             ImportFieldFocus::NewPlaylistName => self.import_new_pl_name = cleaned,
             ImportFieldFocus::ScUser => self.import_sc_user = cleaned,
@@ -1560,6 +1542,14 @@ impl CosmosApp {
         cx.notify();
     }
 
+    pub fn cancel_external_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = &self.import_cancel {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.import_status = ImportStatus::Busy("Останавливаем и сохраняем найденное...".to_string());
+        cx.notify();
+    }
+
     pub fn start_external_import(&mut self, kind: ImportKind, cx: &mut Context<Self>) {
         if matches!(self.import_status, ImportStatus::Busy(_)) {
             return;
@@ -1568,7 +1558,7 @@ impl CosmosApp {
             ImportKind::ScLikes => self.import_sc_user.trim().to_string(),
             ImportKind::ScPlaylist => self.import_sc_pl_url.trim().to_string(),
             ImportKind::YmPlaylist => self.import_ym_pl_url.trim().to_string(),
-            ImportKind::YmLikes => self.import_ym_token.trim().to_string(),
+            ImportKind::YmLikes => importer::extract_yandex_oauth_token(&self.import_ym_token),
             ImportKind::SpPlaylist => self.import_sp_pl_url.trim().to_string(),
         };
         if input.is_empty() {
@@ -1576,7 +1566,6 @@ impl CosmosApp {
             cx.notify();
             return;
         }
-        // Clear OAuth token from UI state immediately after capturing into request task
         if matches!(kind, ImportKind::YmLikes) {
             self.import_ym_token.clear();
         }
@@ -1586,15 +1575,31 @@ impl CosmosApp {
         let busy_msg = match kind {
             ImportKind::ScLikes => "Загружаем лайки SoundCloud...".to_string(),
             ImportKind::ScPlaylist => "Загружаем плейлист SoundCloud...".to_string(),
-            ImportKind::YmPlaylist => "Ищем треки из Яндекс Музыки в SoundCloud...".to_string(),
-            ImportKind::YmLikes => "Загружаем «Мне нравится» и ищем в SoundCloud...".to_string(),
-            ImportKind::SpPlaylist => "Ищем треки из Spotify в SoundCloud...".to_string(),
+            ImportKind::YmPlaylist => "Загружаем плейлист Яндекс Музыки...".to_string(),
+            ImportKind::YmLikes => "Загружаем список «Мне нравится» Яндекс Музыки...".to_string(),
+            ImportKind::SpPlaylist => "Загружаем плейлист Spotify...".to_string(),
         };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.import_cancel = Some(Arc::clone(&cancel));
         self.import_status = ImportStatus::Busy(busy_msg);
         cx.notify();
 
         let state = self.state.clone();
+        let (prog_tx, prog_rx) = async_channel::bounded::<String>(64);
         let (tx, rx) = async_channel::bounded::<Result<(String, Option<Route>), String>>(1);
+
+        let prog_tx_p = prog_tx.clone();
+        let on_progress = Arc::new(move |done: usize, total: usize, found: usize| {
+            let _ = prog_tx_p.try_send(format!(
+                "Поиск в SoundCloud: {} / {} (найдено {})...",
+                done, total, found
+            ));
+        });
+        let prog_tx_s = prog_tx.clone();
+        let on_stage = Arc::new(move |msg: String| {
+            let _ = prog_tx_s.try_send(msg);
+        });
+
         self.rt.spawn(async move {
             let res = match kind {
                 ImportKind::ScLikes => importer::import_soundcloud_likes(&state.http, &input).await,
@@ -1602,25 +1607,39 @@ impl CosmosApp {
                     importer::import_soundcloud_playlist(&state.http, &input).await
                 }
                 ImportKind::YmPlaylist => {
-                    importer::import_yandex_playlist(&state.http, &input).await
+                    importer::import_yandex_playlist(&state.http, &input, cancel, on_progress).await
                 }
-                ImportKind::YmLikes => importer::import_yandex_likes(&state.http, &input).await,
+                ImportKind::YmLikes => {
+                    importer::import_yandex_likes(
+                        &state.http,
+                        &input,
+                        cancel,
+                        on_progress,
+                        on_stage,
+                    )
+                    .await
+                }
                 ImportKind::SpPlaylist => {
-                    importer::import_spotify_playlist(&state.http, &input).await
+                    importer::import_spotify_playlist(&state.http, &input, cancel, on_progress).await
                 }
             };
+            drop(prog_tx);
             let out = match res {
                 Err(e) => Err(e),
                 Ok(imp) => {
                     let matched = imp.tracks.len();
                     let total = imp.total_source;
-                    let target_res = match dest {
+                    let note = if imp.cancelled { " (остановлено)" } else { "" };
+                    match dest {
                         ImportDest::Likes => {
                             for t in &imp.tracks {
                                 let _ = state.db.add_like(t);
                             }
                             Ok((
-                                format!("Добавлено {} из {} треков в «Любимые»", matched, total),
+                                format!(
+                                    "Добавлено {} из {} треков в «Любимые»{}",
+                                    matched, total, note
+                                ),
                                 Some(Route::Likes),
                             ))
                         }
@@ -1637,8 +1656,8 @@ impl CosmosApp {
                                     }
                                     Ok((
                                         format!(
-                                            "Сохранено {} из {} треков в «{}»",
-                                            matched, total, pl_name
+                                            "Сохранено {} из {} треков в «{}»{}",
+                                            matched, total, pl_name, note
                                         ),
                                         Some(Route::Playlist(pl.id)),
                                     ))
@@ -1651,20 +1670,38 @@ impl CosmosApp {
                                 let _ = state.db.add_to_playlist(&pid, t);
                             }
                             Ok((
-                                format!("Добавлено {} из {} треков в плейлист", matched, total),
+                                format!(
+                                    "Добавлено {} из {} треков в плейлист{}",
+                                    matched, total, note
+                                ),
                                 Some(Route::Playlist(pid)),
                             ))
                         }
-                    };
-                    target_res
+                    }
                 }
             };
             let _ = tx.send(out).await;
         });
 
         cx.spawn(async move |this, cx| {
+            while let Ok(msg) = prog_rx.recv().await {
+                let keep = this.update(cx, |app, cx| {
+                    if matches!(app.import_status, ImportStatus::Busy(_)) {
+                        app.import_status = ImportStatus::Busy(msg);
+                        cx.notify();
+                    }
+                });
+                if keep.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
             if let Ok(result) = rx.recv().await {
                 let _ = this.update(cx, |app, cx| {
+                    app.import_cancel = None;
                     match result {
                         Ok((message, open_route)) => {
                             app.reload_local_db();
@@ -3502,7 +3539,12 @@ impl CosmosApp {
                 if key == "v" && event.keystroke.modifiers.control {
                     if let Some(item) = cx.read_from_clipboard() {
                         if let Some(text) = item.text() {
-                            *target = text.trim().to_string();
+                            *target = match field {
+                                ImportFieldFocus::YmToken => {
+                                    importer::extract_yandex_oauth_token(&text)
+                                }
+                                _ => text.trim().to_string(),
+                            };
                             cx.notify();
                         }
                     }

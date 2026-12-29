@@ -1501,7 +1501,7 @@ pub async fn fetch_user_likes_by_handle(
         user_id, cid
     ));
 
-    for _page in 0..6 {
+    for _page in 0..45 {
         let Some(href) = next_href.take() else {
             break;
         };
