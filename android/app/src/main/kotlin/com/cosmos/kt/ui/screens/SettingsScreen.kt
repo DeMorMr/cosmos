@@ -48,7 +48,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "Cosmos · Android (Kotlin)",
+                text = "Cosmos v1.0.0 · Android (Kotlin)",
                 color = CosmosColors.White,
                 fontFamily = InterFont,
                 fontWeight = FontWeight.Bold,
