@@ -368,6 +368,16 @@ impl Database {
         })
     }
 
+    pub fn add_like(&self, track: &Track) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let json = serde_json::to_string(track).unwrap_or_default();
+        conn.execute(
+            "INSERT OR IGNORE INTO likes (track_id, track_json, created_at) VALUES (?1, ?2, ?3)",
+            params![track.id, json, Utc::now().timestamp()],
+        )?;
+        Ok(())
+    }
+
     pub fn toggle_like(&self, track: &Track) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let exists: i64 = conn.query_row(

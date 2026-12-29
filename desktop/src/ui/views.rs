@@ -2477,20 +2477,61 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
         rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "alb", cx));
     }
     let list = (*list_arc).clone();
+    let alb_clone = alb.clone();
+    let already_cloned = app.cloned_album_ids.contains(&alb.album.id);
+    let save_label = if already_cloned {
+        "Сохранено"
+    } else if alb.album.is_album {
+        "Сохранить альбом"
+    } else {
+        "Сохранить плейлист"
+    };
 
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .w_full()
-        .child(header_block(
-            alb.album.title.clone(),
-            Some(format!("{} · {} треков", alb.album.artist, list.len())),
-            cov,
-            Some(list),
-            false,
-            cx,
-        ))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .justify_between()
+                .gap(px(16.))
+                .w_full()
+                .child(header_block(
+                    alb.album.title.clone(),
+                    Some(format!("{} · {} треков", alb.album.artist, list.len())),
+                    cov,
+                    Some(list),
+                    false,
+                    cx,
+                ))
+                .when(!alb.tracks.is_empty(), |el| {
+                    el.child(
+                        crate::ui::theme::btn_secondary_style(div().id("alb-clone-sidebar"))
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.clone_album_to_playlist(alb_clone.clone(), cx);
+                            }))
+                            .child(icons::icon(
+                                if already_cloned {
+                                    icons::CHECK_CIRCLE
+                                } else {
+                                    icons::PLUS
+                                },
+                                13.0,
+                                if already_cloned {
+                                    c(SUCCESS)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
+                            .child(save_label),
+                    )
+                }),
+        )
         .child(rows)
         .into_any_element()
 }

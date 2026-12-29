@@ -4,7 +4,7 @@ use crate::backend::models::{
     AlbumDetail, ArtistProfile, DownloadRecord, HomeFeed, LyricSearchHit, LyricsResult,
     MusicBrainzMeta, Playlist, RichSearchResponse, Track,
 };
-use crate::backend::providers::{aggregator, metadata, soundcloud};
+use crate::backend::providers::{aggregator, importer, metadata, soundcloud};
 use crate::backend::AppState;
 use crate::cosmos_link;
 use crate::discord_rpc::{DiscordEvent, DiscordPresenceData, DiscordRpc};
@@ -16,6 +16,7 @@ use crate::media::{MediaAction, SystemMedia};
 use crate::tray::{self, TrayEvent};
 use crate::ui::dock::{DockCmd, DockSnapshot, DockWindowView};
 use crate::ui::home::render_home;
+use crate::ui::import_view::render_import;
 use crate::ui::lyrics::render_lyrics_dock;
 use crate::ui::player_bar::render_player_bar;
 use crate::ui::search::render_search;
@@ -56,7 +57,53 @@ pub enum Route {
     Collection(usize),
     Artist(String),
     Album(String),
+    Import,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportPlatform {
+    None,
+    SoundCloud,
+    YandexMusic,
+    Spotify,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportDest {
+    Likes,
+    NewPlaylist,
+    ExistingPlaylist(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    ScLikes,
+    ScPlaylist,
+    YmPlaylist,
+    YmLikes,
+    SpPlaylist,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFieldFocus {
+    NewPlaylistName,
+    ScUser,
+    ScPlaylist,
+    YmPlaylist,
+    YmToken,
+    SpPlaylist,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportStatus {
+    Idle,
+    Busy(String),
+    Done {
+        message: String,
+        open_route: Option<Route>,
+    },
+    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +419,21 @@ pub struct CosmosApp {
     pub analog_candidates: Vec<Track>,
     pub analog_active_mirror_id: Option<String>,
     pub shortcut_status: Option<(bool, String)>,
+
+    // External Import page & first-visit sidebar shimmer state
+    pub import_menu_seen: bool,
+    pub import_shimmer_started_at: Instant,
+    pub import_platform: ImportPlatform,
+    pub import_dest: ImportDest,
+    pub import_focus: Option<ImportFieldFocus>,
+    pub import_new_pl_name: String,
+    pub import_sc_user: String,
+    pub import_sc_pl_url: String,
+    pub import_ym_pl_url: String,
+    pub import_ym_token: String,
+    pub import_sp_pl_url: String,
+    pub import_status: ImportStatus,
+    pub cloned_album_ids: HashSet<String>,
 }
 
 impl CosmosApp {
@@ -417,6 +479,7 @@ impl CosmosApp {
         let insights = state.db.get_likes_insights();
 
         let saved_settings = state.db.get_settings().unwrap_or_default();
+        let import_menu_seen = state.db.get_kv("import_menu_seen").as_deref() == Some("1");
         audio.set_eq(saved_settings.eq_enabled, saved_settings.eq_bands);
         let saved_style = VibeStyle::from_str(&saved_settings.vibe_style);
         let vibe_palette = VibePalette::default();
@@ -557,6 +620,19 @@ impl CosmosApp {
             analog_source_track: None,
             analog_candidates: Vec::new(),
             analog_active_mirror_id: None,
+            import_menu_seen,
+            import_shimmer_started_at: Instant::now(),
+            import_platform: ImportPlatform::None,
+            import_dest: ImportDest::Likes,
+            import_focus: None,
+            import_new_pl_name: String::new(),
+            import_sc_user: String::new(),
+            import_sc_pl_url: String::new(),
+            import_ym_pl_url: String::new(),
+            import_ym_token: String::new(),
+            import_sp_pl_url: String::new(),
+            import_status: ImportStatus::Idle,
+            cloned_album_ids: HashSet::new(),
         };
 
         cx.spawn(async move |this, cx| {
@@ -660,6 +736,27 @@ impl CosmosApp {
         window.focus(&app.focus_handle, cx);
         app.load_home_feed(cx);
         app.start_playback_loop(cx);
+        if !app.import_menu_seen {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(55))
+                        .await;
+                    let keep = this.update(cx, |app, cx| {
+                        if app.import_menu_seen {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    });
+                    match keep {
+                        Ok(true) => {}
+                        _ => break,
+                    }
+                }
+            })
+            .detach();
+        }
         app
     }
 
@@ -1425,6 +1522,168 @@ impl CosmosApp {
         cx.notify();
     }
 
+    pub fn clone_album_to_playlist(&mut self, alb: AlbumDetail, cx: &mut Context<Self>) {
+        if alb.tracks.is_empty() || self.cloned_album_ids.contains(&alb.album.id) {
+            return;
+        }
+        let name = if alb.album.title.trim().is_empty() {
+            "Сохранённый плейлист".to_string()
+        } else {
+            alb.album.title.clone()
+        };
+        if let Ok(pl) = self.state.db.create_playlist(&name, Some(&alb.album.artist)) {
+            for t in &alb.tracks {
+                let _ = self.state.db.add_to_playlist(&pl.id, t);
+            }
+            self.cloned_album_ids.insert(alb.album.id.clone());
+            self.playlists = self.state.db.get_playlists().unwrap_or_default();
+        }
+        cx.notify();
+    }
+
+    pub fn set_import_field_text(
+        &mut self,
+        field: ImportFieldFocus,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let cleaned = text.trim().to_string();
+        match field {
+            ImportFieldFocus::NewPlaylistName => self.import_new_pl_name = cleaned,
+            ImportFieldFocus::ScUser => self.import_sc_user = cleaned,
+            ImportFieldFocus::ScPlaylist => self.import_sc_pl_url = cleaned,
+            ImportFieldFocus::YmPlaylist => self.import_ym_pl_url = cleaned,
+            ImportFieldFocus::YmToken => self.import_ym_token = cleaned,
+            ImportFieldFocus::SpPlaylist => self.import_sp_pl_url = cleaned,
+        }
+        self.import_focus = Some(field);
+        cx.notify();
+    }
+
+    pub fn start_external_import(&mut self, kind: ImportKind, cx: &mut Context<Self>) {
+        if matches!(self.import_status, ImportStatus::Busy(_)) {
+            return;
+        }
+        let input = match kind {
+            ImportKind::ScLikes => self.import_sc_user.trim().to_string(),
+            ImportKind::ScPlaylist => self.import_sc_pl_url.trim().to_string(),
+            ImportKind::YmPlaylist => self.import_ym_pl_url.trim().to_string(),
+            ImportKind::YmLikes => self.import_ym_token.trim().to_string(),
+            ImportKind::SpPlaylist => self.import_sp_pl_url.trim().to_string(),
+        };
+        if input.is_empty() {
+            self.import_status = ImportStatus::Error("Сначала заполни поле выше".to_string());
+            cx.notify();
+            return;
+        }
+        // Clear OAuth token from UI state immediately after capturing into request task
+        if matches!(kind, ImportKind::YmLikes) {
+            self.import_ym_token.clear();
+        }
+
+        let dest = self.import_dest.clone();
+        let custom_pl_name = self.import_new_pl_name.trim().to_string();
+        let busy_msg = match kind {
+            ImportKind::ScLikes => "Загружаем лайки SoundCloud...".to_string(),
+            ImportKind::ScPlaylist => "Загружаем плейлист SoundCloud...".to_string(),
+            ImportKind::YmPlaylist => "Ищем треки из Яндекс Музыки в SoundCloud...".to_string(),
+            ImportKind::YmLikes => "Загружаем «Мне нравится» и ищем в SoundCloud...".to_string(),
+            ImportKind::SpPlaylist => "Ищем треки из Spotify в SoundCloud...".to_string(),
+        };
+        self.import_status = ImportStatus::Busy(busy_msg);
+        cx.notify();
+
+        let state = self.state.clone();
+        let (tx, rx) = async_channel::bounded::<Result<(String, Option<Route>), String>>(1);
+        self.rt.spawn(async move {
+            let res = match kind {
+                ImportKind::ScLikes => importer::import_soundcloud_likes(&state.http, &input).await,
+                ImportKind::ScPlaylist => {
+                    importer::import_soundcloud_playlist(&state.http, &input).await
+                }
+                ImportKind::YmPlaylist => {
+                    importer::import_yandex_playlist(&state.http, &input).await
+                }
+                ImportKind::YmLikes => importer::import_yandex_likes(&state.http, &input).await,
+                ImportKind::SpPlaylist => {
+                    importer::import_spotify_playlist(&state.http, &input).await
+                }
+            };
+            let out = match res {
+                Err(e) => Err(e),
+                Ok(imp) => {
+                    let matched = imp.tracks.len();
+                    let total = imp.total_source;
+                    let target_res = match dest {
+                        ImportDest::Likes => {
+                            for t in &imp.tracks {
+                                let _ = state.db.add_like(t);
+                            }
+                            Ok((
+                                format!("Добавлено {} из {} треков в «Любимые»", matched, total),
+                                Some(Route::Likes),
+                            ))
+                        }
+                        ImportDest::NewPlaylist => {
+                            let pl_name = if custom_pl_name.is_empty() {
+                                imp.title.clone()
+                            } else {
+                                custom_pl_name.clone()
+                            };
+                            match state.db.create_playlist(&pl_name, None) {
+                                Ok(pl) => {
+                                    for t in &imp.tracks {
+                                        let _ = state.db.add_to_playlist(&pl.id, t);
+                                    }
+                                    Ok((
+                                        format!(
+                                            "Сохранено {} из {} треков в «{}»",
+                                            matched, total, pl_name
+                                        ),
+                                        Some(Route::Playlist(pl.id)),
+                                    ))
+                                }
+                                Err(e) => Err(format!("Ошибка создания плейлиста: {}", e)),
+                            }
+                        }
+                        ImportDest::ExistingPlaylist(pid) => {
+                            for t in &imp.tracks {
+                                let _ = state.db.add_to_playlist(&pid, t);
+                            }
+                            Ok((
+                                format!("Добавлено {} из {} треков в плейлист", matched, total),
+                                Some(Route::Playlist(pid)),
+                            ))
+                        }
+                    };
+                    target_res
+                }
+            };
+            let _ = tx.send(out).await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    match result {
+                        Ok((message, open_route)) => {
+                            app.reload_local_db();
+                            app.import_status = ImportStatus::Done {
+                                message,
+                                open_route,
+                            };
+                        }
+                        Err(err) => {
+                            app.import_status = ImportStatus::Error(err);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn arm_or_confirm_delete_playlist(
         &mut self,
         playlist_id: String,
@@ -1822,6 +2081,13 @@ impl CosmosApp {
             }
             Route::Artist(aid) => self.load_artist(aid, cx),
             Route::Album(aid) => self.load_album(aid, cx),
+            Route::Import => {
+                if !self.import_menu_seen {
+                    self.import_menu_seen = true;
+                    self.state.db.set_kv("import_menu_seen", "1");
+                }
+                self.import_focus = None;
+            }
             _ => {}
         }
         cx.notify();
@@ -3201,6 +3467,66 @@ impl CosmosApp {
             }
             return;
         }
+        if self.route == Route::Import {
+            if let Some(field) = self.import_focus {
+                let target = match field {
+                    ImportFieldFocus::NewPlaylistName => &mut self.import_new_pl_name,
+                    ImportFieldFocus::ScUser => &mut self.import_sc_user,
+                    ImportFieldFocus::ScPlaylist => &mut self.import_sc_pl_url,
+                    ImportFieldFocus::YmPlaylist => &mut self.import_ym_pl_url,
+                    ImportFieldFocus::YmToken => &mut self.import_ym_token,
+                    ImportFieldFocus::SpPlaylist => &mut self.import_sp_pl_url,
+                };
+                if key == "escape" {
+                    self.import_focus = None;
+                    cx.notify();
+                    return;
+                }
+                if key == "enter" {
+                    let kind = match field {
+                        ImportFieldFocus::ScUser => Some(ImportKind::ScLikes),
+                        ImportFieldFocus::ScPlaylist => Some(ImportKind::ScPlaylist),
+                        ImportFieldFocus::YmPlaylist => Some(ImportKind::YmPlaylist),
+                        ImportFieldFocus::YmToken => Some(ImportKind::YmLikes),
+                        ImportFieldFocus::SpPlaylist => Some(ImportKind::SpPlaylist),
+                        ImportFieldFocus::NewPlaylistName => None,
+                    };
+                    if let Some(k) = kind {
+                        self.start_external_import(k, cx);
+                    } else {
+                        self.import_focus = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key == "v" && event.keystroke.modifiers.control {
+                    if let Some(item) = cx.read_from_clipboard() {
+                        if let Some(text) = item.text() {
+                            *target = text.trim().to_string();
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                if key == "backspace" {
+                    target.pop();
+                    cx.notify();
+                    return;
+                }
+                if let Some(ch) = &event.keystroke.key_char {
+                    if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                        target.push_str(ch);
+                        cx.notify();
+                        return;
+                    }
+                } else if key == "space" {
+                    target.push(' ');
+                    cx.notify();
+                    return;
+                }
+                return;
+            }
+        }
         if self.route == Route::Settings {
             if let Some(field) = self.settings_focus {
                 let target = match field {
@@ -3383,6 +3709,7 @@ impl Render for CosmosApp {
             Route::Collection(idx) => render_collection(self, idx, cx).into_any_element(),
             Route::Artist(_) => render_artist(self, cx).into_any_element(),
             Route::Album(_) => render_album(self, cx).into_any_element(),
+            Route::Import => render_import(self, cx).into_any_element(),
             Route::Settings => render_settings(self, cx).into_any_element(),
         };
 

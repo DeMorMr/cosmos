@@ -1,4 +1,5 @@
 pub mod aggregator;
+pub mod importer;
 pub mod metadata;
 pub mod soundcloud;
 

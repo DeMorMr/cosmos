@@ -1,6 +1,7 @@
 pub mod app;
 pub mod dock;
 pub mod home;
+pub mod import_view;
 pub mod lyrics;
 pub mod player_bar;
 pub mod search;
