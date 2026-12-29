@@ -26,6 +26,8 @@
 
 <p><img src="docs/media/sub-wave.png" height="22" alt="«Моя волна», подборки и поиск" /></p>
 
+<p><img src="docs/media/preview-wave.png" width="680" alt="Превью: Моя волна" /></p>
+
 - **«Моя волна»** — поток рекомендаций с защитой от повторов и чередованием артистов.
 - **Поиск** по трекам, исполнителям, альбомам и плейлистам.
 - **Поиск по строчке текста (Genius)** на русском и английском.
@@ -34,6 +36,8 @@
 <br />
 
 <p><img src="docs/media/sub-automix.png" height="22" alt="AutoMix и эквалайзер" /></p>
+
+<p><img src="docs/media/preview-automix.png" width="680" alt="Превью: Эквалайзер и AutoMix" /></p>
 
 - **Две деки на ПК:** кроссфейд между треками (4–12 с).
 - **EQ-сведение баса (160 Гц)** при переходе между треками.
@@ -45,6 +49,8 @@
 
 <p><img src="docs/media/sub-lyrics.png" height="22" alt="Тексты и Discord Rich Presence" /></p>
 
+<p><img src="docs/media/preview-lyrics.png" width="680" alt="Превью: Тексты и Discord Rich Presence" /></p>
+
 - **Синхронный текст (LRC):** подсветка строки, автоскролл и перемотка по клику.
 - **Фильтрация совпадений** по артисту, названию, версии и длительности.
 - **MusicBrainz:** релиз, год, лейбл и ISRC с локальным кэшем.
@@ -53,6 +59,9 @@
 <br />
 
 <p><img src="docs/media/sub-offline.png" height="22" alt="Оффлайн и перенос библиотеки" /></p>
+
+<p><img src="docs/media/preview-offline.png" width="680" alt="Превью: Импорт и перенос библиотеки" /></p>
+<p><img src="docs/media/preview-playlist.png" width="680" alt="Превью: Плейлист и оффлайн" /></p>
 
 - **Загрузки MP3 (128 / 192 / 320k)** для прослушивания без сети и «Скачать все» в любимых и плейлистах.
 - **Импорт из SoundCloud (`@username` / ссылка), Яндекс Музыки (публичные плейлисты и OAuth-лайки) и Spotify (публичные плейлисты и альбомы)** — выбор места сохранения (новый плейлист по умолчанию, любимые или существующий плейлист).
@@ -65,6 +74,8 @@
 <br />
 
 <p><img src="docs/media/sub-android.png" height="22" alt="Android-клиент" /></p>
+
+<p><img src="docs/media/preview-android.png" width="240" alt="Превью: Android-клиент" /></p>
 
 Kotlin + Jetpack Compose + Media3/ExoPlayer поверх общего Rust-ядра (`cosmos-core`, JNI):
 
