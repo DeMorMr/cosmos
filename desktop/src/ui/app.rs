@@ -644,8 +644,10 @@ impl CosmosApp {
             while let Ok(act) = media_rx.recv().await {
                 let _ = this.update(cx, |app, cx| match act {
                     MediaAction::Play => {
-                        app.audio.resume();
-                        cx.notify();
+                        if app.current_track.is_some() {
+                            app.audio.resume();
+                            cx.notify();
+                        }
                     }
                     MediaAction::Pause => {
                         app.audio.pause();

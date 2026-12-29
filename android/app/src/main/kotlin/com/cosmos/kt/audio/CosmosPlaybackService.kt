@@ -1,8 +1,21 @@
 package com.cosmos.kt.audio
 
+import android.bluetooth.BluetoothA2dp
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -262,6 +275,71 @@ class CosmosPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private val eqProcessor = CosmosEqAudioProcessor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var audioManager: AudioManager? = null
+    private var noisyReceiverRegistered = false
+    @Volatile private var lastDisconnectMs = 0L
+
+    private fun pauseForDisconnect() {
+        lastDisconnectMs = SystemClock.elapsedRealtime()
+        mainHandler.post {
+            exoPlayer?.let { p ->
+                if (p.playWhenReady || p.isPlaying) {
+                    p.playWhenReady = false
+                    p.pause()
+                }
+            }
+            AudioReactiveBridge.clear()
+        }
+    }
+
+    private fun isExternalHeadsetDevice(info: AudioDeviceInfo): Boolean {
+        if (!info.isSink) return false
+        return when (info.type) {
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            -> true
+            else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                info.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    info.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+            } else {
+                false
+            }
+        }
+    }
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.any(::isExternalHeadsetDevice)) {
+                pauseForDisconnect()
+            }
+        }
+    }
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> pauseForDisconnect()
+                AudioManager.ACTION_HEADSET_PLUG -> {
+                    if (intent.getIntExtra("state", -1) == 0) {
+                        pauseForDisconnect()
+                    }
+                }
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothA2dp.EXTRA_STATE, -1)
+                    if (state == BluetoothA2dp.STATE_DISCONNECTED ||
+                        state == BluetoothA2dp.STATE_DISCONNECTING
+                    ) {
+                        pauseForDisconnect()
+                    }
+                }
+            }
+        }
+    }
 
     companion object {
         @Volatile private var instance: CosmosPlaybackService? = null
@@ -312,6 +390,23 @@ class CosmosPlaybackService : MediaSessionService() {
         })
 
         exoPlayer = player
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager?.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        val noisyFilter = IntentFilter().apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            addAction(AudioManager.ACTION_HEADSET_PLUG)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                noisyFilter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        }
+
         mediaSession = MediaSession.Builder(this, player)
             .setCallback(object : MediaSession.Callback {
                 override fun onAddMediaItems(
@@ -332,6 +427,42 @@ class CosmosPlaybackService : MediaSessionService() {
                     }.toMutableList()
                     return Futures.immediateFuture(filtered)
                 }
+
+                override fun onMediaButtonEvent(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo,
+                    mediaButtonEvent: Intent,
+                ): Boolean {
+                    val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (key != null &&
+                        (key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
+                            key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+                            key.keyCode == KeyEvent.KEYCODE_HEADSETHOOK)
+                    ) {
+                        val elapsedSinceDisconnect = SystemClock.elapsedRealtime() - lastDisconnectMs
+                        val noMedia = session.player.mediaItemCount == 0
+                        if (noMedia || (lastDisconnectMs > 0L && elapsedSinceDisconnect in 0L..3000L)) {
+                            // Ignore stray earbud/BT play pulses right after disconnect or when empty
+                            return true
+                        }
+                    }
+                    return super.onMediaButtonEvent(session, controllerInfo, mediaButtonEvent)
+                }
+
+                override fun onPlaybackResumption(
+                    mediaSession: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                    // Never allow OS/Bluetooth reconnects to auto-resume playback unprompted
+                    return Futures.immediateFailedFuture(
+                        UnsupportedOperationException("Auto-resume disabled")
+                    )
+                }
             })
             .build()
     }
@@ -347,7 +478,9 @@ class CosmosPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        if (player == null || !player.playWhenReady || !player.isPlaying || player.mediaItemCount == 0) {
+            player?.playWhenReady = false
+            player?.pause()
             stopSelf()
         }
     }
@@ -355,7 +488,14 @@ class CosmosPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         instance = null
         AudioReactiveBridge.clear()
+        runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
+        audioManager = null
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
         mediaSession?.run {
+            player.playWhenReady = false
             player.release()
             release()
             mediaSession = null

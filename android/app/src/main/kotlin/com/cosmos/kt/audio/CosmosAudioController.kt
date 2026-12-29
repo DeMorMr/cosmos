@@ -175,7 +175,12 @@ class CosmosAudioController(context: Context) {
 
     fun togglePause() {
         val p = player ?: return
-        if (p.isPlaying) p.pause() else p.play()
+        if (p.isPlaying || p.playWhenReady) {
+            p.playWhenReady = false
+            p.pause()
+        } else {
+            p.play()
+        }
         syncState()
     }
 
