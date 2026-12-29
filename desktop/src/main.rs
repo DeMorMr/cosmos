@@ -35,7 +35,9 @@ fn main() {
 
     let state = AppState::init(&rt).expect("failed to initialize Cosmos backend state");
 
-    Application::with_platform(gpui_platform::current_platform(false)).run(move |cx: &mut App| {
+    Application::with_platform(gpui_platform::current_platform(false))
+        .with_assets(icons::CosmosIconAssets)
+        .run(move |cx: &mut App| {
         fonts::load_embedded_fonts(cx);
 
         cx.on_window_closed(|cx, _window_id| {

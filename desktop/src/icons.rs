@@ -1,18 +1,114 @@
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, svg, Bounds, Hsla, IntoElement, PathBuilder,
-    Styled,
+    canvas, div, fill, point, prelude::*, px, size, svg, AssetSource, Bounds, Hsla, IntoElement,
+    PathBuilder, Result, SharedString, Styled,
 };
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// Embedded vector icon helper: uses `stroke="#ffffff"` so GPUI's alpha-mask SVG
-/// renderer tints every icon crisply to the requested `color` at any DPI.
+/// Zero-copy embedded icon asset table so `svg().path(...)` never re-hashes XML bytes,
+/// never copies SVG slices into `Arc<[u8]>`, and never allocates `__binary_svg__{hash}` strings.
+pub struct CosmosIconAssets;
+
+fn icon_table() -> &'static [(&'static str, &'static [u8])] {
+    static TABLE: OnceLock<Vec<(&'static str, &'static [u8])>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        vec![
+            ("icons/cosmos_star.svg", COSMOS_STAR),
+            ("icons/home.svg", HOME),
+            ("icons/search.svg", SEARCH),
+            ("icons/heart.svg", HEART),
+            ("icons/heart_filled.svg", HEART_FILLED),
+            ("icons/library.svg", LIBRARY),
+            ("icons/download.svg", DOWNLOAD),
+            ("icons/radio.svg", RADIO),
+            ("icons/sliders.svg", SLIDERS),
+            ("icons/history.svg", HISTORY),
+            ("icons/bar_chart.svg", BAR_CHART),
+            ("icons/settings.svg", SETTINGS),
+            ("icons/plus.svg", PLUS),
+            ("icons/disc.svg", DISC),
+            ("icons/wind.svg", WIND),
+            ("icons/waves.svg", WAVES),
+            ("icons/sparkles.svg", SPARKLES),
+            ("icons/droplet.svg", DROPLET),
+            ("icons/cloud_fog.svg", CLOUD_FOG),
+            ("icons/infinity.svg", INFINITY),
+            ("icons/play.svg", PLAY),
+            ("icons/pause.svg", PAUSE),
+            ("icons/skip_back.svg", SKIP_BACK),
+            ("icons/skip_forward.svg", SKIP_FORWARD),
+            ("icons/shuffle.svg", SHUFFLE),
+            ("icons/repeat.svg", REPEAT),
+            ("icons/repeat_1.svg", REPEAT_1),
+            ("icons/volume_2.svg", VOLUME_2),
+            ("icons/lyrics.svg", LYRICS),
+            ("icons/thumbs_down.svg", THUMBS_DOWN),
+            ("icons/chevron_right.svg", CHEVRON_RIGHT),
+            ("icons/arrow_left.svg", ARROW_LEFT),
+            ("icons/tl_close.svg", TL_CLOSE),
+            ("icons/tl_min.svg", TL_MIN),
+            ("icons/tl_max.svg", TL_MAX),
+            ("icons/imp_sc.svg", IMP_SC),
+            ("icons/imp_ym.svg", IMP_YM),
+            ("icons/imp_sp.svg", IMP_SP),
+            ("icons/import_in.svg", IMPORT_IN),
+            ("icons/x_icon.svg", X_ICON),
+            ("icons/headphones.svg", HEADPHONES),
+            ("icons/check_circle.svg", CHECK_CIRCLE),
+            ("icons/upload.svg", UPLOAD),
+            ("icons/dock.svg", DOCK),
+            ("icons/maximize_2.svg", MAXIMIZE_2),
+            ("icons/folder_open.svg", FOLDER_OPEN),
+            ("icons/sort_desc.svg", SORT_DESC),
+            ("icons/rotate_ccw.svg", ROTATE_CCW),
+            ("icons/text_quote.svg", TEXT_QUOTE),
+            ("icons/refresh.svg", REFRESH),
+            ("icons/discord.svg", DISCORD),
+            ("icons/external_link.svg", EXTERNAL_LINK),
+            ("icons/database.svg", DATABASE),
+            ("icons/shield_off.svg", SHIELD_OFF),
+            ("icons/globe.svg", GLOBE),
+            ("icons/shuffle_mix.svg", SHUFFLE_MIX),
+            ("icons/trash.svg", TRASH),
+            ("icons/users.svg", USERS),
+        ]
+    })
+}
+
+fn path_for_icon(bytes: &'static [u8]) -> Option<&'static str> {
+    static BY_PTR: OnceLock<HashMap<usize, &'static str>> = OnceLock::new();
+    let map = BY_PTR.get_or_init(|| {
+        icon_table()
+            .iter()
+            .map(|(path, data)| (data.as_ptr() as usize, *path))
+            .collect()
+    });
+    map.get(&(bytes.as_ptr() as usize)).copied()
+}
+
+impl AssetSource for CosmosIconAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        static BY_PATH: OnceLock<HashMap<&'static str, &'static [u8]>> = OnceLock::new();
+        let map = BY_PATH.get_or_init(|| icon_table().iter().copied().collect());
+        Ok(map.get(path).copied().map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Embedded vector icon helper: serves static SVGs via `CosmosIconAssets` (zero-copy, cached in
+/// GPUI's atlas by `(path, size)`), with `stroke="#ffffff"` tinted crisply to `color` at any DPI.
 pub fn icon(bytes: &'static [u8], size_px: f32, color: Hsla) -> impl IntoElement {
-    svg()
-        .data(bytes)
-        .size(px(size_px))
-        .flex_shrink_0()
-        .text_color(color)
+    let el = if let Some(path) = path_for_icon(bytes) {
+        svg().path(SharedString::from(path))
+    } else {
+        svg().data(bytes)
+    };
+    el.size(px(size_px)).flex_shrink_0().text_color(color)
 }
 
 fn logo_start_time() -> Instant {

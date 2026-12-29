@@ -741,6 +741,7 @@ impl CosmosApp {
         window.focus(&app.focus_handle, cx);
         app.load_home_feed(cx);
         app.start_playback_loop(cx);
+        app.start_ambient_tick_loop(cx);
         app
     }
 
@@ -1810,6 +1811,30 @@ impl CosmosApp {
             self.confirm_delete_playlist = Some(playlist_id);
             cx.notify();
         }
+    }
+
+    /// Smart UI/shader tick: 30 Hz while playing (smooth timeline, timer & FFT shader),
+    /// 20 Hz when paused & untouched. Interactions (scroll, hover, click, drag) still repaint
+    /// immediately at full native 180 Hz via GPUI event handling.
+    fn start_ambient_tick_loop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let playing = this
+                    .read_with(cx, |app, _| app.audio.snapshot().is_playing)
+                    .unwrap_or(false);
+                let interval_ms = if playing { 33 } else { 50 };
+                cx.background_executor()
+                    .timer(Duration::from_millis(interval_ms))
+                    .await;
+                let ok = this.update(cx, |_app, cx| {
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn start_playback_loop(&mut self, cx: &mut Context<Self>) {
@@ -3737,7 +3762,7 @@ impl Render for CosmosApp {
         let dt = now
             .duration_since(self.vibe_last_frame)
             .as_secs_f32()
-            .clamp(0.0, 0.05);
+            .clamp(0.0, 0.12);
         self.vibe_last_frame = now;
         let is_playing = self.audio.snapshot().is_playing;
         let play_target = if is_playing { 1.0 } else { 0.0 };
@@ -3837,8 +3862,8 @@ impl Render for CosmosApp {
                 Route::Album(_) | Route::Collection(_) | Route::Playlist(_)
             );
 
-        // TRUE native monitor refresh rate (180 Hz via DwmFlush!) — zero CPU baking, zero stalling
-        window.request_animation_frame();
+        // Smart frame pacing: idle ambient shader + timeline/timer run at 20–30 Hz via
+        // `start_ambient_tick_loop`; scroll/hover/click/resize still paint natively at full 180 Hz.
 
         div()
             .id("cosmos-root")
