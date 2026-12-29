@@ -17,5 +17,7 @@ pub fn load_embedded_fonts(cx: &App) {
         Cow::Borrowed(INTER_700),
         Cow::Borrowed(INTER_800),
     ];
-    let _ = cx.text_system().add_fonts(fonts);
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("[cosmos] Failed to load embedded Inter Cosmos fonts: {err}");
+    }
 }
