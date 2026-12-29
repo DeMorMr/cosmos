@@ -24,9 +24,13 @@ use windows::{
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
+            Direct3D::{
+                D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            },
             Direct3D11::{
-                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE,
+                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
+                D3D11_BIND_SHADER_RESOURCE,
                 D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC1_COLOR,
                 D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC1_COLOR,
                 D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH,
@@ -51,7 +55,8 @@ use windows::{
             Dxgi::{
                 Common::{
                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
-                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+                    DXGI_SAMPLE_DESC,
                 },
                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
                 DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
@@ -114,6 +119,11 @@ struct DirectXResources {
     depth_stencil_texture: ID3D11Texture2D,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
 
+    // 1/3-res offscreen backdrop render target for cheap ambient shader evaluation
+    vibe_bg_rtv: Option<ID3D11RenderTargetView>,
+    vibe_bg_srv: Option<ID3D11ShaderResourceView>,
+    vibe_bg_viewport: D3D11_VIEWPORT,
+
     // Cached viewport
     viewport: D3D11_VIEWPORT,
 }
@@ -129,6 +139,8 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    vibe_bg_vs: ID3D11VertexShader,
+    vibe_bg_ps: ID3D11PixelShader,
 }
 
 struct DirectXGlobalElements {
@@ -277,6 +289,26 @@ impl D3D11Renderer {
             self.globals.vibe_params_buffer.as_ref().unwrap(),
             &[vibe_params],
         )?;
+        // Pre-render soft ambient vibe backdrop at 1/3 resolution (9x fewer shader pixels!)
+        unsafe {
+            let null_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
+            device_context.PSSetShaderResources(5, Some(&null_srv));
+            device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&resources.vibe_bg_rtv)),
+                None,
+            );
+            device_context.RSSetViewports(Some(slice::from_ref(&resources.vibe_bg_viewport)));
+            device_context
+                .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
+            device_context
+                .PSSetConstantBuffers(2, Some(slice::from_ref(&self.globals.vibe_params_buffer)));
+            device_context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            device_context.VSSetShader(&self.pipelines.vibe_bg_vs, None);
+            device_context.PSSetShader(&self.pipelines.vibe_bg_ps, None);
+            device_context.OMSetBlendState(None, None, 0xFFFFFFFF);
+            device_context.OMSetDepthStencilState(None, 0);
+            device_context.Draw(3, 0);
+        }
         unsafe {
             device_context.ClearRenderTargetView(
                 resources
@@ -307,6 +339,8 @@ impl D3D11Renderer {
                 .PSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
             device_context
                 .PSSetConstantBuffers(2, Some(slice::from_ref(&self.globals.vibe_params_buffer)));
+            device_context.PSSetShaderResources(5, Some(slice::from_ref(&resources.vibe_bg_srv)));
+            device_context.PSSetSamplers(0, Some(slice::from_ref(&self.globals.sampler)));
         }
         Ok(())
     }
@@ -984,6 +1018,8 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
+        let (vibe_bg_rtv, vibe_bg_srv, vibe_bg_viewport) =
+            create_vibe_bg_resources(&devices.device, width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
@@ -992,6 +1028,9 @@ impl DirectXResources {
             render_target_view,
             depth_stencil_texture,
             depth_stencil_view,
+            vibe_bg_rtv,
+            vibe_bg_srv,
+            vibe_bg_viewport,
             viewport,
         })
     }
@@ -1010,10 +1049,15 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &self.swap_chain, width, height)?;
+        let (vibe_bg_rtv, vibe_bg_srv, vibe_bg_viewport) =
+            create_vibe_bg_resources(&devices.device, width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.depth_stencil_texture = depth_stencil_texture;
         self.depth_stencil_view = depth_stencil_view;
+        self.vibe_bg_rtv = vibe_bg_rtv;
+        self.vibe_bg_srv = vibe_bg_srv;
+        self.vibe_bg_viewport = vibe_bg_viewport;
         self.viewport = viewport;
         Ok(())
     }
@@ -1073,6 +1117,8 @@ impl DirectXRenderPipelines {
             create_blend_state(device)?,
         )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let vibe_bg_vs = create_vertex_shader(device, shader_bytes(ShaderModule::VibeBg, ShaderStage::Vertex)?)?;
+        let vibe_bg_ps = create_fragment_shader(device, shader_bytes(ShaderModule::VibeBg, ShaderStage::Fragment)?)?;
 
         Ok(Self {
             shadow_pipeline,
@@ -1085,6 +1131,8 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            vibe_bg_vs,
+            vibe_bg_ps,
         })
     }
 }
@@ -1777,6 +1825,50 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
     Ok(())
 }
 
+fn create_vibe_bg_resources(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<(
+    Option<ID3D11RenderTargetView>,
+    Option<ID3D11ShaderResourceView>,
+    D3D11_VIEWPORT,
+)> {
+    let bw = (width / 3).max(1);
+    let bh = (height / 3).max(1);
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: bw,
+        Height: bh,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+    let tex = tex.context("vibe_bg texture missing")?;
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    unsafe { device.CreateRenderTargetView(&tex, None, Some(&mut rtv))? };
+    let mut srv: Option<ID3D11ShaderResourceView> = None;
+    unsafe { device.CreateShaderResourceView(&tex, None, Some(&mut srv))? };
+    let vp = D3D11_VIEWPORT {
+        TopLeftX: 0.0,
+        TopLeftY: 0.0,
+        Width: bw as f32,
+        Height: bh as f32,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
+    };
+    Ok((rtv, srv, vp))
+}
+
 const BUFFER_COUNT: usize = 3;
 
 pub(crate) mod shader_resources {
@@ -1792,6 +1884,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        VibeBg,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1836,6 +1929,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::VibeBg, ShaderStage::Vertex) => compiled_shader!("vibe_bg_vs"),
+            (ShaderModule::VibeBg, ShaderStage::Fragment) => compiled_shader!("vibe_bg_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

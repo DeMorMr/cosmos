@@ -29,6 +29,7 @@ cbuffer VibeParams: register(b2) {
 };
 
 Texture2D<float4> t_sprite: register(t0);
+Texture2D<float4> t_vibe_bg: register(t5);
 SamplerState s_sprite: register(s0);
 
 struct SubpixelSpriteFragmentOutput {
@@ -737,7 +738,10 @@ float4 eval_vibe_shader(Quad quad, float2 frag_pos, uint variant) {
     // Clamp HDR specular peaks before dithering so Bayer quantization never creates white speckles!
     col = saturate(col);
 
-    if (variant == 1u) {
+    if (variant == 4u) {
+        // Offscreen 1/3-res backdrop pre-pass: raw smooth color before scrim & Bayer dither
+        return float4(col, 1.0f);
+    } else if (variant == 1u) {
         // Hero banner: calm dark left side for crisp «Моя волна» readability + subtle GIF Bayer dither
         float textMask = smoothstep(0.02f, 0.52f, uv.x);
         col = lerp(base * 0.88f + col * 0.34f, col, textMask);
@@ -805,9 +809,28 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
 
     Quad quad = quads[input.quad_id];
     uint v_var = vibe_variant(quad);
-    float4 background = (v_var != 0u)
-        ? eval_vibe_shader(quad, input.position.xy, v_var)
-        : background_color(input.background, quad.background, quad.bounds, input.position.xy);
+    float4 background;
+    if (v_var == 2u) {
+        float2 bg_uv = input.position.xy / max(global_viewport_size, float2(1.0f, 1.0f));
+        float3 col = t_vibe_bg.SampleLevel(s_sprite, bg_uv, 0.0f).rgb;
+        float3 scrim = float3(8.0f / 255.0f, 9.0f / 255.0f, 13.0f / 255.0f);
+        col = saturate(lerp(col, scrim, 0.74f));
+        if (vibe_dither > 0.001f) {
+            float punch = saturate(vibe_bass_punch);
+            float strength = saturate((0.20f + punch * 0.75f) * vibe_dither);
+            float levels = lerp(26.0f, 9.0f, pow(strength, 0.85f));
+            float b = vibe_bayer8(input.position.xy) - 0.5f;
+            float spread = lerp(0.32f, 0.88f, strength) / levels;
+            float3 qCol = saturate(floor((col + b * spread) * levels + 0.5f) / levels);
+            col = lerp(col, qCol, saturate(0.28f + strength * 0.68f));
+        }
+        float ditherNoise = (vibe_hash(input.position.xy) - 0.5f) / 255.0f;
+        background = float4(saturate(col + ditherNoise), 1.0f);
+    } else if (v_var != 0u) {
+        background = eval_vibe_shader(quad, input.position.xy, v_var);
+    } else {
+        background = background_color(input.background, quad.background, quad.bounds, input.position.xy);
+    }
     bool unrounded = !has_rounded_corners(quad.corner_radii);
 
     float2 size = quad.bounds.size;
@@ -1663,4 +1686,25 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
+}
+
+struct VibeBgOut {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+VibeBgOut vibe_bg_vertex(uint vertex_id : SV_VertexID) {
+    float2 ndc = float2((vertex_id == 1u) ? 3.0f : -1.0f, (vertex_id == 2u) ? -3.0f : 1.0f);
+    VibeBgOut o;
+    o.position = float4(ndc, 0.0f, 1.0f);
+    o.uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    return o;
+}
+
+float4 vibe_bg_fragment(VibeBgOut input) : SV_Target {
+    Quad q = (Quad)0;
+    q.bounds.origin = float2(0.0f, 0.0f);
+    q.bounds.size = max(global_viewport_size, float2(1.0f, 1.0f));
+    float2 frag_pos = input.uv * q.bounds.size;
+    return eval_vibe_shader(q, frag_pos, 4u);
 }
