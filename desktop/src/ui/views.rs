@@ -409,15 +409,18 @@ fn download_all_pill(
     list_arc: std::sync::Arc<Vec<Track>>,
     cx: &mut Context<CosmosApp>,
 ) -> impl IntoElement {
-    let active_progs: Vec<f32> = list_arc
-        .iter()
-        .filter_map(|t| app.download_progress.get(&t.id).copied())
-        .collect();
-    let active_dl_count = active_progs.len();
-    let avg_prog = if active_dl_count > 0 {
-        active_progs.iter().sum::<f32>() / active_dl_count as f32
+    let (active_dl_count, avg_prog) = if app.download_progress.is_empty() {
+        (0usize, 0.0f32)
     } else {
-        0.0
+        let mut count = 0usize;
+        let mut sum = 0.0f32;
+        for t in list_arc.iter() {
+            if let Some(&p) = app.download_progress.get(&t.id) {
+                count += 1;
+                sum += p;
+            }
+        }
+        (count, if count > 0 { sum / count as f32 } else { 0.0 })
     };
     div()
         .id(id)
@@ -453,7 +456,7 @@ fn header_block(
     title: impl Into<SharedString>,
     subtitle: Option<String>,
     cover_path: Option<std::path::PathBuf>,
-    tracks_for_play: Option<Vec<Track>>,
+    tracks_for_play: Option<std::sync::Arc<Vec<Track>>>,
     round_cover: bool,
     cx: &mut Context<CosmosApp>,
 ) -> impl IntoElement {
@@ -463,7 +466,7 @@ fn header_block(
             .py(px(8.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(first) = list.first().cloned() {
-                    this.play_from_queue(first, list.clone(), false, cx);
+                    this.play_from_queue(first, (*list).clone(), false, cx);
                 }
             }))
             .child(icons::icon(icons::PLAY, 13.0, c(TEXT_DARK)))
@@ -573,8 +576,8 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
     } else {
         &app.likes_view_snapshot
     };
-    let list_arc = std::sync::Arc::new(visible.clone());
-    let list_play = visible.clone();
+    let list_arc = app.tracks_arc("likes", visible);
+    let list_play = std::sync::Arc::clone(&list_arc);
     let rows = render_virtual_track_list("vlist-likes", std::sync::Arc::clone(&list_arc), "likes", None, cx);
 
     let header = div()
@@ -618,7 +621,7 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                             .py(px(7.5))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(first) = list_play.first().cloned() {
-                                    this.play_from_queue(first, list_play.clone(), false, cx);
+                                    this.play_from_queue(first, (*list_play).clone(), false, cx);
                                 }
                             }))
                             .child(icons::icon(icons::PLAY, 12.0, c(TEXT_DARK)))
@@ -666,7 +669,7 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
 }
 
 pub fn render_history(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoElement {
-    let list_arc = std::sync::Arc::new(app.history.clone());
+    let list_arc = app.tracks_arc("history", &app.history);
     let rows = render_virtual_track_list("vlist-hist", std::sync::Arc::clone(&list_arc), "hist", None, cx);
 
     div()
@@ -676,7 +679,7 @@ pub fn render_history(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Into
         .w_full()
         .h_full()
         .min_h_0()
-        .child(div().flex_shrink_0().child(header_block("История", None, None, Some((*list_arc).clone()), false, cx)))
+        .child(div().flex_shrink_0().child(header_block("История", None, None, Some(std::sync::Arc::clone(&list_arc)), false, cx)))
         .child(rows)
 }
 
@@ -1430,11 +1433,11 @@ pub fn render_playlist(
             .child("Плейлист не найден")
             .into_any_element();
     };
-    let list_arc = std::sync::Arc::new(pl.tracks.clone());
+    let list_arc = app.tracks_arc(&format!("pl:{}", pl.id), &pl.tracks);
     let armed_delete = app.confirm_delete_playlist.as_deref() == Some(pl.id.as_str());
     let pl_id_export = pl.id.clone();
     let pl_id_delete = pl.id.clone();
-    let list = (*list_arc).clone();
+    let list_len = list_arc.len();
     let rows = render_virtual_track_list(
         "vlist-pl",
         std::sync::Arc::clone(&list_arc),
@@ -1442,7 +1445,7 @@ pub fn render_playlist(
         Some(pl.id.clone()),
         cx,
     );
-    let body = if list.is_empty() {
+    let body = if list_len == 0 {
         div()
             .w_full()
             .p(px(28.))
@@ -1489,9 +1492,9 @@ pub fn render_playlist(
                 .flex_shrink_0()
                 .child(header_block(
                     pl.name.clone(),
-                    Some(format!("{} треков", list.len())),
+                    Some(format!("{} треков", list_len)),
                     None,
-                    Some(list),
+                    Some(std::sync::Arc::clone(&list_arc)),
                     false,
                     cx,
                 ))
@@ -2035,9 +2038,9 @@ pub fn render_collection(
         .or_else(|| col.tracks.first().and_then(|t| t.cover_url.as_deref()))
         .map(hero_url)
         .and_then(|u| app.images.path_if_cached(&u));
-    let list_arc = std::sync::Arc::new(col.tracks.clone());
+    let list_arc = app.tracks_arc(&format!("col:{}", idx), &col.tracks);
     let rows = render_virtual_track_list("vlist-col", std::sync::Arc::clone(&list_arc), "col", None, cx);
-    let list = (*list_arc).clone();
+    let list_len = list_arc.len();
 
     div()
         .flex()
@@ -2048,9 +2051,9 @@ pub fn render_collection(
         .min_h_0()
         .child(div().flex_shrink_0().child(header_block(
             col.title.clone(),
-            Some(format!("{} · {} треков", col.subtitle, list.len())),
+            Some(format!("{} · {} треков", col.subtitle, list_len)),
             cover_path,
-            Some(list),
+            Some(std::sync::Arc::clone(&list_arc)),
             false,
             cx,
         )))
@@ -2525,9 +2528,9 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
         .as_deref()
         .map(hero_url)
         .and_then(|u| app.images.path_if_cached(&u));
-    let list_arc = std::sync::Arc::new(alb.tracks.clone());
+    let list_arc = app.tracks_arc(&format!("alb:{}", alb.album.id), &alb.tracks);
     let rows = render_virtual_track_list("vlist-alb", std::sync::Arc::clone(&list_arc), "alb", None, cx);
-    let list = (*list_arc).clone();
+    let list_len = list_arc.len();
     let alb_clone = alb.clone();
     let already_cloned = app.cloned_album_ids.contains(&alb.album.id);
     let save_label = if already_cloned {
@@ -2556,9 +2559,9 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                 .flex_shrink_0()
                 .child(header_block(
                     alb.album.title.clone(),
-                    Some(format!("{} · {} треков", alb.album.artist, list.len())),
+                    Some(format!("{} · {} треков", alb.album.artist, list_len)),
                     cov,
-                    Some(list),
+                    Some(std::sync::Arc::clone(&list_arc)),
                     false,
                     cx,
                 ))

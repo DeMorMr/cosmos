@@ -420,6 +420,9 @@ pub struct CosmosApp {
     pub analog_active_mirror_id: Option<String>,
     pub shortcut_status: Option<(bool, String)>,
 
+    // Cached Arc<Vec<Track>> snapshots to avoid cloning 1,500+ tracks every frame at 180 Hz
+    pub list_arc_cache: std::cell::RefCell<HashMap<String, (u64, Arc<Vec<Track>>)>>,
+    pub list_rev: u64,
     // External Import page & first-visit sidebar border state
     pub import_menu_seen: bool,
     pub import_platform: ImportPlatform,
@@ -633,6 +636,8 @@ impl CosmosApp {
             import_status: ImportStatus::Idle,
             import_cancel: None,
             cloned_album_ids: HashSet::new(),
+            list_arc_cache: std::cell::RefCell::new(HashMap::new()),
+            list_rev: 1,
         };
 
         cx.spawn(async move |this, cx| {
@@ -1389,7 +1394,38 @@ impl CosmosApp {
         self.cover_map.get(&track.id).cloned()
     }
 
+    /// Returns a cached `Arc<Vec<Track>>` so `render()` at 180 Hz never clones 1,500+ Track structs.
+    pub fn tracks_arc(&self, key: &str, tracks: &[Track]) -> Arc<Vec<Track>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.list_rev.hash(&mut h);
+        tracks.len().hash(&mut h);
+        if let Some(first) = tracks.first() {
+            first.id.hash(&mut h);
+        }
+        if let Some(mid) = tracks.get(tracks.len() / 2) {
+            mid.id.hash(&mut h);
+        }
+        if let Some(last) = tracks.last() {
+            last.id.hash(&mut h);
+        }
+        let fp = h.finish();
+        if let Some((cached_fp, arc)) = self.list_arc_cache.borrow().get(key) {
+            if *cached_fp == fp {
+                return Arc::clone(arc);
+            }
+        }
+        let arc = Arc::new(tracks.to_vec());
+        let mut cache = self.list_arc_cache.borrow_mut();
+        if cache.len() > 48 {
+            cache.clear();
+        }
+        cache.insert(key.to_string(), (fp, Arc::clone(&arc)));
+        arc
+    }
+
     fn reload_local_db(&mut self) {
+        self.list_rev = self.list_rev.wrapping_add(1);
         self.likes = self.state.db.get_likes().unwrap_or_default();
         self.liked_ids = self.likes.iter().map(|t| t.id.clone()).collect();
         self.playlists = self.state.db.get_playlists().unwrap_or_default();
@@ -1429,6 +1465,7 @@ impl CosmosApp {
         if !name.is_empty() {
             let _ = self.state.db.create_playlist(&name, None);
             self.playlists = self.state.db.get_playlists().unwrap_or_default();
+            self.list_rev = self.list_rev.wrapping_add(1);
         }
         self.new_playlist_name.clear();
         self.creating_playlist = false;
@@ -1469,6 +1506,7 @@ impl CosmosApp {
             let _ = self.state.db.add_to_playlist(&playlist_id, &track);
         }
         self.playlists = self.state.db.get_playlists().unwrap_or_default();
+        self.list_rev = self.list_rev.wrapping_add(1);
         cx.notify();
     }
 
@@ -1498,6 +1536,7 @@ impl CosmosApp {
             .db
             .remove_from_playlist(&playlist_id, &track_id);
         self.playlists = self.state.db.get_playlists().unwrap_or_default();
+        self.list_rev = self.list_rev.wrapping_add(1);
         cx.notify();
     }
 
@@ -1516,6 +1555,7 @@ impl CosmosApp {
             }
             self.cloned_album_ids.insert(alb.album.id.clone());
             self.playlists = self.state.db.get_playlists().unwrap_or_default();
+            self.list_rev = self.list_rev.wrapping_add(1);
         }
         cx.notify();
     }
@@ -1764,6 +1804,7 @@ impl CosmosApp {
             let _ = self.state.db.delete_playlist(&playlist_id);
             self.confirm_delete_playlist = None;
             self.playlists = self.state.db.get_playlists().unwrap_or_default();
+            self.list_rev = self.list_rev.wrapping_add(1);
             self.navigate(Route::Library, cx);
         } else {
             self.confirm_delete_playlist = Some(playlist_id);
