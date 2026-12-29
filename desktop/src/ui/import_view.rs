@@ -85,6 +85,7 @@ fn platform_card(
 }
 
 fn input_field(
+    app: &CosmosApp,
     id: &'static str,
     value: &str,
     placeholder: &'static str,
@@ -94,10 +95,12 @@ fn input_field(
     cx: &mut Context<CosmosApp>,
 ) -> impl IntoElement {
     let empty = value.is_empty();
+    let caret_visible =
+        focused && ((app.caret_started_at.elapsed().as_millis() / 530) % 2 == 0);
     let shown = if empty {
         placeholder.to_string()
     } else if masked {
-        let len = value.chars().count().min(36);
+        let len = value.chars().count().min(32);
         "•".repeat(len)
     } else {
         value.to_string()
@@ -118,29 +121,55 @@ fn input_field(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.import_focus = Some(field);
-                this.caret_started_at = std::time::Instant::now();
-                window.focus(&this.focus_handle, cx);
-                cx.notify();
+                this.focus_import_field(field, window, cx);
             }),
         )
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(13.))
-                .text_color(if empty { c(TEXT_MUTED) } else { c(WHITE) })
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(shown),
-        )
-        .when(focused, |el| {
+        .when(empty, |el| {
             el.child(
                 div()
                     .w(px(1.5))
                     .h(px(16.))
-                    .ml(px(2.))
+                    .mr(px(2.))
+                    .flex_shrink_0()
                     .rounded_full()
-                    .bg(c(WHITE)),
+                    .bg(if caret_visible {
+                        c(WHITE)
+                    } else {
+                        c(0x00000000)
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(13.))
+                    .text_color(c(TEXT_MUTED))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(shown.clone()),
+            )
+        })
+        .when(!empty, |el| {
+            el.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(c(WHITE))
+                    .whitespace_nowrap()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .child(shown.clone()),
+            )
+            .child(
+                div()
+                    .w(px(1.5))
+                    .h(px(16.))
+                    .ml(px(1.5))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(if caret_visible {
+                        c(WHITE)
+                    } else {
+                        c(0x00000000)
+                    }),
             )
         })
 }
@@ -213,6 +242,7 @@ fn dest_picker(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoElement
                 .items_center()
                 .gap(px(8.))
                 .child(input_field(
+                    app,
                     "imp-new-pl-name",
                     &app.import_new_pl_name,
                     "Название плейлиста (пусто — возьмём из источника)",
@@ -408,7 +438,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                         "imp-pick-sp",
                         icons::IMP_SP,
                         "Spotify",
-                        "Публичные плейлисты и альбомы по ссылке (до ~120 треков)",
+                        "Публичные плейлисты и альбомы по ссылке",
                         "Без входа",
                         ImportPlatform::Spotify,
                         cx,
@@ -498,7 +528,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                             div()
                                 .text_size(px(TYPE_SUB))
                                 .text_color(c(TEXT_MUTED))
-                                .child("Введи @username или ссылку на профиль SoundCloud (лайки должны быть публичными, до 250 треков)."),
+                                .child("Введи @username или ссылку на профиль SoundCloud (лайки должны быть публичными, до 2000 треков)."),
                         )
                         .child(
                             div()
@@ -507,6 +537,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                                 .items_center()
                                 .gap(px(8.))
                                 .child(input_field(
+                                    app,
                                     "imp-sc-user",
                                     &app.import_sc_user,
                                     "@username или soundcloud.com/user",
@@ -555,6 +586,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                                 .items_center()
                                 .gap(px(8.))
                                 .child(input_field(
+                                    app,
                                     "imp-sc-pl",
                                     &app.import_sc_pl_url,
                                     "https://soundcloud.com/.../sets/...",
@@ -606,6 +638,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                                 .items_center()
                                 .gap(px(8.))
                                 .child(input_field(
+                                    app,
                                     "imp-ym-pl",
                                     &app.import_ym_pl_url,
                                     "https://music.yandex.ru/users/.../playlists/...",
@@ -662,7 +695,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                             div()
                                 .text_size(px(TYPE_SUB))
                                 .text_color(c(TEXT_MUTED))
-                                .child("После входа скопируй значение access_token из адресной строки. Токен используется только в памяти на один запрос и нигде не сохраняется."),
+                                .child("Нажми «Получить токен», войди и просто скопируй всю ссылку из адресной строки (токен вырежется сам). Он живёт только в памяти на один запрос."),
                         )
                         .child(
                             div()
@@ -671,9 +704,10 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                                 .items_center()
                                 .gap(px(8.))
                                 .child(input_field(
+                                    app,
                                     "imp-ym-tok",
                                     &app.import_ym_token,
-                                    "Вставь OAuth-токен (нигде не сохраняется)",
+                                    "Вставь полную ссылку https://music.yandex.ru/#access_token=...",
                                     true,
                                     app.import_focus == Some(ImportFieldFocus::YmToken),
                                     ImportFieldFocus::YmToken,
@@ -688,7 +722,26 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                                         }))
                                         .child("Импорт"),
                                 ),
-                        ),
+                        )
+                        .when(!app.import_ym_token.is_empty(), |el| {
+                            let tok = crate::backend::providers::importer::extract_yandex_oauth_token(&app.import_ym_token);
+                            let valid = tok.starts_with("y0_") && tok.len() >= 12;
+                            let preview = if tok.len() > 9 {
+                                format!("{}…{}", &tok[..5], &tok[tok.len() - 4..])
+                            } else {
+                                "•••".to_string()
+                            };
+                            el.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(if valid { c(SUCCESS) } else { c(TEXT_MUTED) })
+                                    .child(if valid {
+                                        format!("Токен распознан: {}", preview)
+                                    } else {
+                                        "Вставь ссылку с access_token= или токен y0_...".to_string()
+                                    }),
+                            )
+                        }),
                 );
         }
         ImportPlatform::Spotify => {
@@ -712,7 +765,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                         div()
                             .text_size(px(TYPE_SUB))
                             .text_color(c(TEXT_MUTED))
-                            .child("Без ключей и входа — читает список треков через встроенную страницу Spotify и ищет аналоги в SoundCloud (до ~120 треков)."),
+                            .child("Без ключей и входа — читает список треков через встроенную страницу Spotify и ищет аналоги в SoundCloud."),
                     )
                     .child(
                         div()
@@ -721,6 +774,7 @@ pub fn render_import(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                             .items_center()
                             .gap(px(8.))
                             .child(input_field(
+                                app,
                                 "imp-sp-pl",
                                 &app.import_sp_pl_url,
                                 "https://open.spotify.com/playlist/...",

@@ -1520,6 +1520,40 @@ impl CosmosApp {
         cx.notify();
     }
 
+    pub fn focus_import_field(
+        &mut self,
+        field: ImportFieldFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_none = self.import_focus.is_none();
+        self.import_focus = Some(field);
+        self.caret_started_at = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        if was_none {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(530))
+                        .await;
+                    let keep = this.update(cx, |app, cx| {
+                        if app.route != Route::Import || app.import_focus.is_none() {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    });
+                    match keep {
+                        Ok(true) => {}
+                        _ => break,
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub fn set_import_field_text(
         &mut self,
         field: ImportFieldFocus,
@@ -3854,16 +3888,39 @@ impl Render for CosmosApp {
                                             .window_control_area(WindowControlArea::Drag),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id("main-scroll-area")
-                                    .flex_1()
-                                    .w_full()
-                                    .overflow_y_scroll()
-                                    .px(px(24.))
-                                    .pb(px(24.))
-                                    .child(body),
-                            ),
+                            .child({
+                                let uses_virtual_list = matches!(
+                                    self.route,
+                                    Route::Likes
+                                        | Route::History
+                                        | Route::Playlist(_)
+                                        | Route::Album(_)
+                                        | Route::Collection(_)
+                                );
+                                if uses_virtual_list {
+                                    div()
+                                        .id("main-virtual-area")
+                                        .flex_1()
+                                        .w_full()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_hidden()
+                                        .px(px(24.))
+                                        .child(body)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id("main-scroll-area")
+                                        .flex_1()
+                                        .w_full()
+                                        .overflow_y_scroll()
+                                        .px(px(24.))
+                                        .pb(px(24.))
+                                        .child(body)
+                                        .into_any_element()
+                                }
+                            }),
                     ),
             )
             .when(show_player, |el| {

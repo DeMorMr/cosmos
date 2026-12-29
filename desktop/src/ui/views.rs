@@ -479,6 +479,48 @@ fn header_block(
         )
 }
 
+fn render_virtual_track_list(
+    id: &'static str,
+    tracks: std::sync::Arc<Vec<Track>>,
+    prefix: &'static str,
+    remove_from_pl_id: Option<String>,
+    cx: &mut Context<CosmosApp>,
+) -> impl IntoElement {
+    let count = tracks.len();
+    gpui::uniform_list(
+        id,
+        count,
+        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+            let mut out = Vec::with_capacity(range.len());
+            for i in range {
+                if let Some(t) = tracks.get(i) {
+                    out.push(
+                        div()
+                            .w_full()
+                            .pb(px(1.))
+                            .child(render_track_row_ext(
+                                this,
+                                t,
+                                i,
+                                std::sync::Arc::clone(&tracks),
+                                false,
+                                prefix,
+                                remove_from_pl_id.clone(),
+                                cx,
+                            ))
+                            .into_any_element(),
+                    );
+                }
+            }
+            out
+        }),
+    )
+    .flex_1()
+    .w_full()
+    .min_h_0()
+    .pb(px(24.))
+}
+
 pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoElement {
     let visible = if app.likes_view_snapshot.is_empty() && !app.likes.is_empty() {
         &app.likes
@@ -487,10 +529,7 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
     };
     let list_arc = std::sync::Arc::new(visible.clone());
     let list_play = visible.clone();
-    let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
-    for (i, t) in list_arc.iter().enumerate() {
-        rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "likes", cx));
-    }
+    let rows = render_virtual_track_list("vlist-likes", std::sync::Arc::clone(&list_arc), "likes", None, cx);
 
     let header = div()
         .flex()
@@ -609,23 +648,24 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
         .flex_col()
         .gap(px(8.))
         .w_full()
-        .child(header)
+        .h_full()
+        .min_h_0()
+        .child(header.flex_shrink_0())
         .child(rows)
 }
 
 pub fn render_history(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoElement {
     let list_arc = std::sync::Arc::new(app.history.clone());
-    let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
-    for (i, t) in list_arc.iter().enumerate() {
-        rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "hist", cx));
-    }
+    let rows = render_virtual_track_list("vlist-hist", std::sync::Arc::clone(&list_arc), "hist", None, cx);
 
     div()
         .flex()
         .flex_col()
         .gap(px(12.))
         .w_full()
-        .child(header_block("История", None, None, Some((*list_arc).clone()), false, cx))
+        .h_full()
+        .min_h_0()
+        .child(div().flex_shrink_0().child(header_block("История", None, None, Some((*list_arc).clone()), false, cx)))
         .child(rows)
 }
 
@@ -1381,23 +1421,16 @@ pub fn render_playlist(
     };
     let list_arc = std::sync::Arc::new(pl.tracks.clone());
     let armed_delete = app.confirm_delete_playlist.as_deref() == Some(pl.id.as_str());
-    let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
-    for (i, t) in list_arc.iter().enumerate() {
-        rows = rows.child(render_track_row_ext(
-            app,
-            t,
-            i,
-            std::sync::Arc::clone(&list_arc),
-            false,
-            "pl",
-            Some(pl.id.clone()),
-            cx,
-        ));
-    }
-
     let pl_id_export = pl.id.clone();
     let pl_id_delete = pl.id.clone();
     let list = (*list_arc).clone();
+    let rows = render_virtual_track_list(
+        "vlist-pl",
+        std::sync::Arc::clone(&list_arc),
+        "pl",
+        Some(pl.id.clone()),
+        cx,
+    );
     let body = if list.is_empty() {
         div()
             .w_full()
@@ -1432,6 +1465,8 @@ pub fn render_playlist(
         .flex_col()
         .gap(px(14.))
         .w_full()
+        .h_full()
+        .min_h_0()
         .child(
             div()
                 .flex()
@@ -1440,6 +1475,7 @@ pub fn render_playlist(
                 .justify_between()
                 .gap(px(16.))
                 .w_full()
+                .flex_shrink_0()
                 .child(header_block(
                     pl.name.clone(),
                     Some(format!("{} треков", list.len())),
@@ -1981,10 +2017,7 @@ pub fn render_collection(
         .map(hero_url)
         .and_then(|u| app.images.path_if_cached(&u));
     let list_arc = std::sync::Arc::new(col.tracks.clone());
-    let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
-    for (i, t) in list_arc.iter().enumerate() {
-        rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "col", cx));
-    }
+    let rows = render_virtual_track_list("vlist-col", std::sync::Arc::clone(&list_arc), "col", None, cx);
     let list = (*list_arc).clone();
 
     div()
@@ -1992,14 +2025,16 @@ pub fn render_collection(
         .flex_col()
         .gap(px(14.))
         .w_full()
-        .child(header_block(
+        .h_full()
+        .min_h_0()
+        .child(div().flex_shrink_0().child(header_block(
             col.title.clone(),
             Some(format!("{} · {} треков", col.subtitle, list.len())),
             cover_path,
             Some(list),
             false,
             cx,
-        ))
+        )))
         .child(rows)
         .into_any_element()
 }
@@ -2472,10 +2507,7 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
         .map(hero_url)
         .and_then(|u| app.images.path_if_cached(&u));
     let list_arc = std::sync::Arc::new(alb.tracks.clone());
-    let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
-    for (i, t) in list_arc.iter().enumerate() {
-        rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "alb", cx));
-    }
+    let rows = render_virtual_track_list("vlist-alb", std::sync::Arc::clone(&list_arc), "alb", None, cx);
     let list = (*list_arc).clone();
     let alb_clone = alb.clone();
     let already_cloned = app.cloned_album_ids.contains(&alb.album.id);
@@ -2492,6 +2524,8 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
         .flex_col()
         .gap(px(14.))
         .w_full()
+        .h_full()
+        .min_h_0()
         .child(
             div()
                 .flex()
@@ -2500,6 +2534,7 @@ pub fn render_album(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                 .justify_between()
                 .gap(px(16.))
                 .w_full()
+                .flex_shrink_0()
                 .child(header_block(
                     alb.album.title.clone(),
                     Some(format!("{} · {} треков", alb.album.artist, list.len())),
