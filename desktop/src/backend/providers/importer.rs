@@ -5,8 +5,12 @@ use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
+
+const MAX_IMPORT_TRACKS: usize = 3000;
+const MAX_SPOTIFY_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_YANDEX_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ExternalImportResult {
@@ -14,6 +18,53 @@ pub struct ExternalImportResult {
     pub total_source: usize,
     pub tracks: Vec<Track>,
     pub cancelled: bool,
+}
+
+fn re_ym_user_pl() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"/users/([^/?#]+)/playlists/(\d+)").unwrap())
+}
+
+fn re_ym_album() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"/album/(\d+)").unwrap())
+}
+
+fn re_ym_uuid() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"/playlists/([a-zA-Z0-9._-]+)").unwrap())
+}
+
+fn re_sp_web() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"open\.spotify\.com/(?:intl-[a-z]{2}/)?(playlist|album)/([A-Za-z0-9]{10,32})")
+            .unwrap()
+    })
+}
+
+fn re_sp_uri() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^spotify:(playlist|album):([A-Za-z0-9]{10,32})$").unwrap())
+}
+
+fn re_sp_next() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r#"(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>"#).unwrap())
+}
+
+async fn read_bounded_text(resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+    if resp.content_length().unwrap_or(0) > max_bytes as u64 {
+        return Err("Ответ сервера превышает допустимый размер".to_string());
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|_| "Не удалось прочитать ответ сервера".to_string())?;
+    if bytes.len() > max_bytes {
+        return Err("Ответ сервера превышает допустимый размер".to_string());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "Некорректная кодировка ответа".to_string())
 }
 
 /// Extracts a clean Yandex OAuth token (`y0_...`) whether the user pasted the raw token
@@ -177,7 +228,8 @@ fn parse_ym_track_item(item: &Value) -> Option<(String, String, Option<String>, 
         .get("coverUri")
         .and_then(|u| u.as_str())
         .or_else(|| obj.pointer("/albums/0/coverUri").and_then(|u| u.as_str()))
-        .map(|uri| format!("https://{}", uri.replace("%%", "400x400")));
+        .map(|uri| format!("https://{}", uri.replace("%%", "400x400")))
+        .filter(|u| u.starts_with("https://"));
     let dur = obj
         .get("durationMs")
         .and_then(|d| d.as_u64())
@@ -199,11 +251,7 @@ pub async fn import_yandex_playlist(
         return Err("Вставь ссылку вида https://music.yandex.ru/users/.../playlists/...".to_string());
     }
 
-    let re_user_pl = Regex::new(r"/users/([^/?#]+)/playlists/(\d+)").unwrap();
-    let re_album = Regex::new(r"/album/(\d+)").unwrap();
-    let re_uuid = Regex::new(r"/playlists/([a-zA-Z0-9._-]+)").unwrap();
-
-    let (api_url, is_album) = if let Some(caps) = re_user_pl.captures(url) {
+    let (api_url, is_album) = if let Some(caps) = re_ym_user_pl().captures(url) {
         let user = &caps[1];
         let kind = &caps[2];
         (
@@ -214,7 +262,7 @@ pub async fn import_yandex_playlist(
             ),
             false,
         )
-    } else if let Some(caps) = re_album.captures(url) {
+    } else if let Some(caps) = re_ym_album().captures(url) {
         (
             format!(
                 "https://api.music.yandex.net/albums/{}/with-tracks",
@@ -222,7 +270,7 @@ pub async fn import_yandex_playlist(
             ),
             true,
         )
-    } else if let Some(caps) = re_uuid.captures(url) {
+    } else if let Some(caps) = re_ym_uuid().captures(url) {
         (
             format!(
                 "https://api.music.yandex.net/playlist/{}",
@@ -245,9 +293,8 @@ pub async fn import_yandex_playlist(
             resp.status().as_u16()
         ));
     }
-    let json: Value = resp
-        .json()
-        .await
+    let body = read_bounded_text(resp, MAX_YANDEX_JSON_BYTES).await?;
+    let json: Value = serde_json::from_str(&body)
         .map_err(|_| "Некорректный ответ Яндекс Музыки".to_string())?;
 
     let title = json
@@ -276,6 +323,7 @@ pub async fn import_yandex_playlist(
             }
         }
     }
+    entries.truncate(MAX_IMPORT_TRACKS);
     if entries.is_empty() {
         return Err("В плейлисте Яндекс Музыки не найдено треков".to_string());
     }
@@ -293,7 +341,7 @@ pub async fn import_yandex_playlist(
     })
 }
 
-/// Imports ALL of the user's Yandex Music «Мне нравится» using a user-supplied OAuth token.
+/// Imports the user's Yandex Music «Мне нравится» using a user-supplied OAuth token.
 /// The token is used strictly in memory for this request and NEVER stored or logged.
 pub async fn import_yandex_likes(
     client: &Client,
@@ -303,8 +351,8 @@ pub async fn import_yandex_likes(
     on_stage: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<ExternalImportResult, String> {
     let token = extract_yandex_oauth_token(raw_token);
-    if token.len() < 12 || token.chars().any(|c| c.is_whitespace()) {
-        return Err("Вставь корректный OAuth-токен (начинается на y0_...) или полную ссылку после входа".to_string());
+    if token.len() < 12 || token.len() > 256 || token.chars().any(|c| c.is_whitespace()) {
+        return Err("Вставь корректный OAuth-токен (y0_...) или полную ссылку после входа".to_string());
     }
     let auth_header = format!("OAuth {}", token);
 
@@ -317,9 +365,8 @@ pub async fn import_yandex_likes(
     if !status_resp.status().is_success() {
         return Err("Неверный или просроченный OAuth-токен Яндекс Музыки".to_string());
     }
-    let status_json: Value = status_resp
-        .json()
-        .await
+    let status_body = read_bounded_text(status_resp, MAX_YANDEX_JSON_BYTES).await?;
+    let status_json: Value = serde_json::from_str(&status_body)
         .map_err(|_| "Не удалось прочитать профиль Яндекс Музыки".to_string())?;
     let uid = status_json
         .pointer("/result/account/uid")
@@ -336,9 +383,8 @@ pub async fn import_yandex_likes(
     if !likes_resp.status().is_success() {
         return Err("Не удалось загрузить «Мне нравится» Яндекс Музыки".to_string());
     }
-    let likes_json: Value = likes_resp
-        .json()
-        .await
+    let likes_body = read_bounded_text(likes_resp, MAX_YANDEX_JSON_BYTES).await?;
+    let likes_json: Value = serde_json::from_str(&likes_body)
         .map_err(|_| "Некорректный ответ списка лайков".to_string())?;
     let track_ids: Vec<String> = likes_json
         .pointer("/result/library/tracks")
@@ -346,6 +392,8 @@ pub async fn import_yandex_likes(
         .map(|arr| {
             arr.iter()
                 .filter_map(|it| it.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .filter(|id| id.chars().all(|c| c.is_ascii_digit() || c == ':'))
+                .take(MAX_IMPORT_TRACKS)
                 .collect()
         })
         .unwrap_or_default();
@@ -373,11 +421,13 @@ pub async fn import_yandex_likes(
         if !resp.status().is_success() {
             continue;
         }
-        if let Ok(j) = resp.json::<Value>().await {
-            if let Some(arr) = j.get("result").and_then(|v| v.as_array()) {
-                for it in arr {
-                    if let Some(e) = parse_ym_track_item(it) {
-                        entries.push(e);
+        if let Ok(body) = read_bounded_text(resp, MAX_YANDEX_JSON_BYTES).await {
+            if let Ok(j) = serde_json::from_str::<Value>(&body) {
+                if let Some(arr) = j.get("result").and_then(|v| v.as_array()) {
+                    for it in arr {
+                        if let Some(e) = parse_ym_track_item(it) {
+                            entries.push(e);
+                        }
                     }
                 }
             }
@@ -413,32 +463,26 @@ pub async fn import_spotify_playlist(
     on_progress: Arc<dyn Fn(usize, usize, usize) + Send + Sync>,
 ) -> Result<ExternalImportResult, String> {
     let url = raw_url.trim();
-    let re_web = Regex::new(
-        r"open\.spotify\.com/(?:intl-[a-z]{2}/)?(playlist|album)/([A-Za-z0-9]{10,32})",
-    )
-    .unwrap();
-    let re_uri = Regex::new(r"^spotify:(playlist|album):([A-Za-z0-9]{10,32})$").unwrap();
-
-    let (kind, id) = if let Some(caps) = re_web.captures(url) {
+    let (kind, id) = if let Some(caps) = re_sp_web().captures(url) {
         (caps[1].to_string(), caps[2].to_string())
-    } else if let Some(caps) = re_uri.captures(url) {
+    } else if let Some(caps) = re_sp_uri().captures(url) {
         (caps[1].to_string(), caps[2].to_string())
     } else {
         return Err("Вставь ссылку вида https://open.spotify.com/playlist/...".to_string());
     };
 
     let embed_url = format!("https://open.spotify.com/embed/{}/{}", kind, id);
-    let html = client
+    let resp = client
         .get(&embed_url)
         .send()
         .await
-        .map_err(|e| format!("Ошибка запроса к Spotify: {}", e))?
-        .text()
-        .await
-        .map_err(|_| "Не удалось прочитать ответ Spotify".to_string())?;
+        .map_err(|e| format!("Ошибка запроса к Spotify: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Spotify вернул {}", resp.status().as_u16()));
+    }
+    let html = read_bounded_text(resp, MAX_SPOTIFY_HTML_BYTES).await?;
 
-    let re_next = Regex::new(r#"(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>"#).unwrap();
-    let caps = re_next.captures(&html).ok_or_else(|| {
+    let caps = re_sp_next().captures(&html).ok_or_else(|| {
         "Spotify не вернул список треков (плейлист должен быть публичным)".to_string()
     })?;
     let json: Value = serde_json::from_str(&caps[1])
@@ -461,7 +505,7 @@ pub async fn import_spotify_playlist(
 
     let mut entries = Vec::new();
     if let Some(arr) = entity.get("trackList").and_then(|v| v.as_array()) {
-        for it in arr {
+        for it in arr.iter().take(MAX_IMPORT_TRACKS) {
             let t = it
                 .get("title")
                 .and_then(|v| v.as_str())

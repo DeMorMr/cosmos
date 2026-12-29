@@ -1413,6 +1413,160 @@ pub async fn get_artist_profile(client: &Client, user_id: &str) -> Result<Artist
     })
 }
 
+fn with_client_id(href: &str, cid: &str) -> String {
+    if href.contains("client_id=") {
+        href.to_string()
+    } else {
+        let sep = if href.contains('?') { '&' } else { '?' };
+        format!("{}{}client_id={}", href, sep, cid)
+    }
+}
+
+/// Resolves a SoundCloud user's public liked tracks by `@username`, `username`,
+/// or `https://soundcloud.com/<username>[/likes]` (up to `max_tracks`).
+pub async fn fetch_user_likes_by_handle(
+    client: &Client,
+    raw_input: &str,
+    max_tracks: usize,
+) -> Result<(String, Vec<Track>), String> {
+    let cid = get_client_id(client)
+        .await
+        .ok_or_else(|| "SoundCloud client_id недоступен".to_string())?;
+
+    let mut s = raw_input.trim().to_string();
+    if s.is_empty() {
+        return Err("Введи @username или ссылку на профиль SoundCloud".to_string());
+    }
+    if let Some(rest) = s
+        .strip_prefix("https://soundcloud.com/")
+        .or_else(|| s.strip_prefix("https://www.soundcloud.com/"))
+        .or_else(|| s.strip_prefix("http://soundcloud.com/"))
+        .or_else(|| s.strip_prefix("http://www.soundcloud.com/"))
+    {
+        s = rest.split('/').next().unwrap_or("").to_string();
+    }
+    let username = s
+        .trim_start_matches('@')
+        .split(&['?', '#', '/'][..])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if username.is_empty()
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Некорректный username SoundCloud".to_string());
+    }
+
+    let profile_url = format!("https://soundcloud.com/{}", username);
+    let resolve_url = format!(
+        "https://api-v2.soundcloud.com/resolve?url={}&client_id={}",
+        urlencoding::encode(&profile_url),
+        cid
+    );
+    let user_val = sc_get_json(client, &resolve_url)
+        .await
+        .ok_or_else(|| format!("Профиль @{} не найден в SoundCloud", username))?;
+    let user_id = user_val
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| format!("Не удалось определить ID для @{}", username))?;
+    let display_name = user_val
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&username)
+        .to_string();
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next_href = Some(format!(
+        "https://api-v2.soundcloud.com/users/{}/track_likes?client_id={}&limit=50&linked_partitioning=1",
+        user_id, cid
+    ));
+
+    for _page in 0..45 {
+        let Some(href) = next_href.take() else {
+            break;
+        };
+        if !is_allowed_sc_api_url(&href) {
+            break;
+        }
+        let page_url = with_client_id(&href, &cid);
+        let Some(json) = sc_get_json(client, &page_url).await else {
+            break;
+        };
+        let Some(arr) = json.get("collection").and_then(|v| v.as_array()) else {
+            break;
+        };
+        if arr.is_empty() {
+            break;
+        }
+        let track_vals: Vec<Value> = arr
+            .iter()
+            .filter_map(|it| it.get("track").cloned())
+            .collect();
+        for t in parse_and_cache_tracks(&track_vals, 60).await {
+            if seen.insert(t.id.clone()) {
+                out.push(t);
+                if out.len() >= max_tracks {
+                    return Ok((format!("Лайки @{}", display_name), out));
+                }
+            }
+        }
+        next_href = json
+            .get("next_href")
+            .and_then(|v| v.as_str())
+            .filter(|u| is_allowed_sc_api_url(u))
+            .map(|s| s.to_string());
+    }
+
+    if out.is_empty() {
+        return Err(format!(
+            "У @{} не найдено публичных лайков (проверь приватность профиля)",
+            display_name
+        ));
+    }
+    Ok((format!("Лайки @{}", display_name), out))
+}
+
+/// Resolves a public SoundCloud playlist/album link (`https://soundcloud.com/<user>/sets/<slug>`).
+pub async fn fetch_playlist_by_url(
+    client: &Client,
+    raw_url: &str,
+) -> Result<(String, Vec<Track>), String> {
+    let url = raw_url.trim();
+    if !(url.starts_with("https://soundcloud.com/")
+        || url.starts_with("https://www.soundcloud.com/")
+        || url.starts_with("https://on.soundcloud.com/"))
+    {
+        return Err("Вставь ссылку вида https://soundcloud.com/.../sets/...".to_string());
+    }
+    let cid = get_client_id(client)
+        .await
+        .ok_or_else(|| "SoundCloud client_id недоступен".to_string())?;
+    let resolve_url = format!(
+        "https://api-v2.soundcloud.com/resolve?url={}&client_id={}",
+        urlencoding::encode(url),
+        cid
+    );
+    let json = sc_get_json(client, &resolve_url)
+        .await
+        .ok_or_else(|| "Не удалось открыть плейлист SoundCloud".to_string())?;
+    let kind = json.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    if kind != "playlist" {
+        return Err("Эта ссылка ведёт не на плейлист/альбом SoundCloud".to_string());
+    }
+    let pid = json
+        .get("id")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "Некорректный ID плейлиста".to_string())?
+        .to_string();
+    let detail = get_album_detail(client, &pid).await?;
+    Ok((detail.album.title, detail.tracks))
+}
+
 pub async fn get_album_detail(client: &Client, playlist_id: &str) -> Result<AlbumDetail, String> {
     if !is_valid_sc_id(playlist_id) {
         return Err("Некорректный ID альбома".to_string());

@@ -229,17 +229,44 @@ private fun CosmosAndroidApp(vm: CosmosViewModel) {
                 onToggleSort = vm::toggleDownloadSort,
             )
 
-            AppRoute.Library -> LibraryScreen(
-                likesCount = ui.likes.size,
-                historyCount = ui.history.size,
+            AppRoute.Library -> {
+                val lum = ui.vibePalette.lumen
+                val borderCol = Color(
+                    red = lum[0].coerceIn(0f, 1f),
+                    green = lum[1].coerceIn(0f, 1f),
+                    blue = lum[2].coerceIn(0f, 1f),
+                    alpha = 0.6f,
+                )
+                LibraryScreen(
+                    likesCount = ui.likes.size,
+                    historyCount = ui.history.size,
+                    playlists = ui.playlists,
+                    importMenuSeen = ui.importMenuSeen,
+                    importBorderColor = borderCol,
+                    topPad = topPad,
+                    bottomPad = botPad,
+                    onOpenLikes = { vm.navigate(AppRoute.Likes) },
+                    onOpenHistory = { vm.navigate(AppRoute.History) },
+                    onOpenImport = { vm.navigate(AppRoute.Import) },
+                    onOpenPlaylist = { id -> vm.navigate(AppRoute.Playlist(id)) },
+                    onExport = { vm.openExportModal("all", "Экспорт медиатеки") },
+                    onImport = { vm.openImportModal(false) },
+                )
+            }
+
+            AppRoute.Import -> ImportScreen(
                 playlists = ui.playlists,
+                busy = ui.importBusy,
+                statusOk = ui.importStatusOk,
+                statusErr = ui.importStatusErr,
+                resultPlaylistId = ui.importResultPlaylistId,
+                resultLikes = ui.importResultLikes,
                 topPad = topPad,
                 bottomPad = botPad,
+                onRunImport = vm::runExternalImport,
+                onClearStatus = vm::clearImportStatus,
                 onOpenLikes = { vm.navigate(AppRoute.Likes) },
-                onOpenHistory = { vm.navigate(AppRoute.History) },
                 onOpenPlaylist = { id -> vm.navigate(AppRoute.Playlist(id)) },
-                onExport = { vm.openExportModal("all", "Экспорт медиатеки") },
-                onImport = { vm.openImportModal(false) },
             )
 
             AppRoute.History -> TrackListDetailScreen(
@@ -320,6 +347,10 @@ private fun CosmosAndroidApp(vm: CosmosViewModel) {
                     onPlayTrack = { t, q -> vm.playFromQueue(t, q) },
                     onToggleLike = vm::toggleLike,
                     onOpenArtist = { id -> vm.navigate(AppRoute.Artist(id)) },
+                    onClone = det?.let { d ->
+                        { vm.cloneAlbumToPlaylist(d.album.id, d.album.title, d.tracks) }
+                    },
+                    cloned = det?.album?.id in ui.clonedAlbumIds,
                 )
             }
 

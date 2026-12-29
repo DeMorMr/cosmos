@@ -82,6 +82,32 @@ object CosmosIcons {
             "M12 3v12",
         )
     }
+    val ImportIn by lazy {
+        lucide(
+            "ImportIn", 2f,
+            "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4",
+            "M10 17l5-5-5-5",
+            "M15 12H3",
+        )
+    }
+    val Plus by lazy {
+        lucide("Plus", 2.2f, "M5 12h14", "M12 5v14")
+    }
+    val CheckCircle by lazy {
+        lucide(
+            "CheckCircle", 2.2f,
+            "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20z",
+            "M9 12l2 2 4-4",
+        )
+    }
+    val ExternalLink by lazy {
+        lucide(
+            "ExternalLink", 2f,
+            "M15 3h6v6",
+            "M10 14L21 3",
+            "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+        )
+    }
     val Sliders by lazy {
         lucide(
             "Sliders", 2f,

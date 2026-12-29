@@ -1,6 +1,7 @@
 package com.cosmos.kt.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -98,14 +99,14 @@ fun LikesScreen(
                     )
                     ActionPill(
                         label = "Импорт",
-                        icon = CosmosIcons.Download,
+                        icon = CosmosIcons.ImportIn,
                         primary = false,
                         onClick = onImport,
                     )
                 }
             }
         }
-        itemsIndexed(visibleLikes, key = { i, t -> "lk_${t.id}_$i" }) { idx, t ->
+        itemsIndexed(visibleLikes, key = { i, t -> "lk_${t.id}_$i" }, contentType = { _, _ -> "track" }) { idx, t ->
             TrackRow(
                 track = t,
                 index = idx,
@@ -211,10 +212,13 @@ fun LibraryScreen(
     likesCount: Int,
     historyCount: Int,
     playlists: List<PlaylistModel>,
+    importMenuSeen: Boolean,
+    importBorderColor: Color,
     topPad: Dp,
     bottomPad: Dp,
     onOpenLikes: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenImport: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -243,8 +247,8 @@ fun LibraryScreen(
                         onClick = onExport,
                     )
                     ActionPill(
-                        label = "Импорт",
-                        icon = CosmosIcons.Download,
+                        label = "Ссылка cosmos://",
+                        icon = CosmosIcons.ImportIn,
                         primary = false,
                         onClick = onImport,
                     )
@@ -269,6 +273,16 @@ fun LibraryScreen(
                 onClick = onOpenHistory,
             )
         }
+        item(span = { GridItemSpan(2) }, key = "import") {
+            LibraryCard(
+                title = "Импорт",
+                subtitle = "SoundCloud, Яндекс Музыка и Spotify",
+                icon = CosmosIcons.ImportIn,
+                tint = CosmosColors.White,
+                borderColor = if (!importMenuSeen) importBorderColor else null,
+                onClick = onOpenImport,
+            )
+        }
         items(playlists, key = { it.id }) { pl ->
             LibraryCard(
                 title = pl.name,
@@ -287,6 +301,7 @@ private fun LibraryCard(
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     tint: Color,
+    borderColor: Color? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -294,6 +309,10 @@ private fun LibraryCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(CosmosColors.BgSurface)
+            .then(
+                if (borderColor != null) Modifier.border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                else Modifier
+            )
             .clickable(onClick = onClick)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -330,6 +349,8 @@ fun TrackListDetailScreen(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onToggleLike: (Track) -> Unit,
     onOpenArtist: (String) -> Unit,
+    onClone: (() -> Unit)? = null,
+    cloned: Boolean = false,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
@@ -381,12 +402,22 @@ fun TrackListDetailScreen(
                                 fontSize = 12.sp,
                             )
                         }
-                        ActionPill(
-                            label = "Слушать",
-                            icon = CosmosIcons.Play,
-                            primary = true,
-                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ActionPill(
+                                label = "Слушать",
+                                icon = CosmosIcons.Play,
+                                primary = true,
+                                onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
+                            )
+                            if (onClone != null && tracks.isNotEmpty()) {
+                                ActionPill(
+                                    label = if (cloned) "Сохранено" else "Сохранить",
+                                    icon = if (cloned) CosmosIcons.CheckCircle else CosmosIcons.Plus,
+                                    primary = false,
+                                    onClick = onClone,
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -402,17 +433,27 @@ fun TrackListDetailScreen(
                         fontSize = 26.sp,
                     )
                     if (tracks.isNotEmpty()) {
-                        ActionPill(
-                            label = "Слушать",
-                            icon = CosmosIcons.Play,
-                            primary = true,
-                            onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ActionPill(
+                                label = "Слушать",
+                                icon = CosmosIcons.Play,
+                                primary = true,
+                                onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } },
+                            )
+                            if (onClone != null && tracks.isNotEmpty()) {
+                                ActionPill(
+                                    label = if (cloned) "Сохранено" else "Сохранить",
+                                    icon = if (cloned) CosmosIcons.CheckCircle else CosmosIcons.Plus,
+                                    primary = false,
+                                    onClick = onClone,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-        itemsIndexed(tracks, key = { i, t -> "dt_${t.id}_$i" }) { idx, t ->
+        itemsIndexed(tracks, key = { i, t -> "dt_${t.id}_$i" }, contentType = { _, _ -> "track" }) { idx, t ->
             TrackRow(
                 track = t,
                 index = idx,
@@ -526,7 +567,7 @@ fun ArtistScreen(
                 }
             }
         }
-        itemsIndexed(tracks, key = { i, t -> "art_${t.id}_$i" }) { idx, t ->
+        itemsIndexed(tracks, key = { i, t -> "art_${t.id}_$i" }, contentType = { _, _ -> "track" }) { idx, t ->
             TrackRow(
                 track = t,
                 index = idx,

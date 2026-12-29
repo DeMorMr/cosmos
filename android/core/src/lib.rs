@@ -6,7 +6,7 @@ mod cosmos_link;
 pub use backend::{db, models, providers, AppState};
 
 use backend::models::{AppSettings, HomeFeed, Track};
-use backend::providers::{aggregator, metadata, soundcloud};
+use backend::providers::{aggregator, importer, metadata, soundcloud};
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -604,6 +604,141 @@ pub extern "system" fn Java_com_cosmos_kt_data_CosmosCore_nativeRemoveFromPlayli
         let c = core()?;
         c.state.db.remove_from_playlist(&pid, &tid).map_err(|e| e.to_string())?;
         Ok(ok_json(&c.state.db.get_playlists().unwrap_or_default()))
+    })();
+    out_str(&mut env, res.unwrap_or_else(|e| err_json(&e)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cosmos_kt_data_CosmosCore_nativeClonePlaylist(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    tracks_json: JString,
+) -> jstring {
+    let n = get_str(&mut env, name);
+    let raw = get_str(&mut env, tracks_json);
+    let res = (|| -> Result<String, String> {
+        let c = core()?;
+        let clean_name = n.trim();
+        let final_name = if clean_name.is_empty() {
+            "Сохранённый плейлист"
+        } else {
+            clean_name
+        };
+        let tracks: Vec<Track> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if tracks.is_empty() {
+            return Err("Нет треков для сохранения".to_string());
+        }
+        let pl = c
+            .state
+            .db
+            .create_playlist(final_name, None)
+            .map_err(|e| e.to_string())?;
+        for t in tracks.iter().take(2000) {
+            let _ = c.state.db.add_to_playlist(&pl.id, t);
+        }
+        Ok(serde_json::json!({
+            "playlistId": pl.id,
+            "playlists": c.state.db.get_playlists().unwrap_or_default(),
+        })
+        .to_string())
+    })();
+    out_str(&mut env, res.unwrap_or_else(|e| err_json(&e)))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cosmos_kt_data_CosmosCore_nativeImportExternal(
+    mut env: JNIEnv,
+    _class: JClass,
+    kind: JString,
+    input: JString,
+    dest_mode: JString,
+    dest_value: JString,
+) -> jstring {
+    let k = get_str(&mut env, kind);
+    let raw_input = get_str(&mut env, input);
+    let mode = get_str(&mut env, dest_mode);
+    let dval = get_str(&mut env, dest_value);
+
+    let res = (|| -> Result<String, String> {
+        let c = core()?;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noop_prog = Arc::new(|_: usize, _: usize, _: usize| {});
+        let noop_stage = Arc::new(|_: String| {});
+        let imp = c.rt.block_on(async {
+            match k.as_str() {
+                "sc_likes" => importer::import_soundcloud_likes(&c.state.http, &raw_input).await,
+                "sc_playlist" => {
+                    importer::import_soundcloud_playlist(&c.state.http, &raw_input).await
+                }
+                "ym_playlist" => {
+                    importer::import_yandex_playlist(&c.state.http, &raw_input, cancel, noop_prog)
+                        .await
+                }
+                "ym_likes" => {
+                    importer::import_yandex_likes(
+                        &c.state.http,
+                        &raw_input,
+                        cancel,
+                        noop_prog,
+                        noop_stage,
+                    )
+                    .await
+                }
+                "sp_playlist" => {
+                    importer::import_spotify_playlist(&c.state.http, &raw_input, cancel, noop_prog)
+                        .await
+                }
+                _ => Err("Неизвестный тип импорта".to_string()),
+            }
+        })?;
+        let matched = imp.tracks.len();
+        let total = imp.total_source;
+        let mut target_pl_id: Option<String> = None;
+        let message = match mode.as_str() {
+            "likes" => {
+                for t in &imp.tracks {
+                    let _ = c.state.db.add_like(t);
+                }
+                format!("Добавлено {} из {} треков в «Любимые»", matched, total)
+            }
+            "existing" => {
+                let pid = dval.trim().to_string();
+                if pid.is_empty() {
+                    return Err("Не выбран плейлист".to_string());
+                }
+                for t in &imp.tracks {
+                    let _ = c.state.db.add_to_playlist(&pid, t);
+                }
+                target_pl_id = Some(pid);
+                format!("Добавлено {} из {} треков в плейлист", matched, total)
+            }
+            _ => {
+                let pl_name = if dval.trim().is_empty() {
+                    imp.title.clone()
+                } else {
+                    dval.trim().to_string()
+                };
+                let pl = c
+                    .state
+                    .db
+                    .create_playlist(&pl_name, None)
+                    .map_err(|e| e.to_string())?;
+                for t in &imp.tracks {
+                    let _ = c.state.db.add_to_playlist(&pl.id, t);
+                }
+                target_pl_id = Some(pl.id);
+                format!("Сохранено {} из {} треков в «{}»", matched, total, pl_name)
+            }
+        };
+        Ok(serde_json::json!({
+            "ok": true,
+            "message": message,
+            "playlistId": target_pl_id,
+            "likes": c.state.db.get_likes().unwrap_or_default(),
+            "playlists": c.state.db.get_playlists().unwrap_or_default(),
+        })
+        .to_string())
     })();
     out_str(&mut env, res.unwrap_or_else(|e| err_json(&e)))
 }

@@ -37,6 +37,7 @@ sealed interface AppRoute {
     data object History : AppRoute
     data object Equalizer : AppRoute
     data object Settings : AppRoute
+    data object Import : AppRoute
     data class Collection(val index: Int) : AppRoute
     data class Playlist(val id: String) : AppRoute
     data class Artist(val id: String) : AppRoute

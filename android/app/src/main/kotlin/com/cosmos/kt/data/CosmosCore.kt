@@ -33,4 +33,6 @@ object CosmosCore {
     external fun nativeDeletePlaylist(playlistId: String): String
     external fun nativeAddToPlaylist(playlistId: String, trackJson: String): String
     external fun nativeRemoveFromPlaylist(playlistId: String, trackId: String): String
+    external fun nativeClonePlaylist(name: String, tracksJson: String): String
+    external fun nativeImportExternal(kind: String, input: String, destMode: String, destValue: String): String
 }

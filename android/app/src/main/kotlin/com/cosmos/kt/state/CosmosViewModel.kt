@@ -1,6 +1,7 @@
 package com.cosmos.kt.state
 
 import android.app.Application
+import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -60,9 +61,17 @@ data class MainUiState(
     val similarLoading: Boolean = false,
     val similarTracks: List<Track> = emptyList(),
     val transferModal: TransferModalState? = null,
+    val importMenuSeen: Boolean = false,
+    val importBusy: Boolean = false,
+    val importStatusOk: String? = null,
+    val importStatusErr: String? = null,
+    val importResultPlaylistId: String? = null,
+    val importResultLikes: Boolean = false,
+    val clonedAlbumIds: Set<String> = emptySet(),
 )
 
 class CosmosViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("cosmos_prefs", Context.MODE_PRIVATE)
     val audio = CosmosAudioController(app)
     private val imageLoader = app.imageLoader
 
@@ -105,6 +114,7 @@ class CosmosViewModel(app: Application) : AndroidViewModel(app) {
                         vibeStyle = settings.vibeStyle,
                         homeFeed = cachedHome,
                         homeLoading = cachedHome == null,
+                        importMenuSeen = prefs.getBoolean("import_menu_seen", false),
                     ),
                     settings,
                     cachedHome,
@@ -176,7 +186,15 @@ class CosmosViewModel(app: Application) : AndroidViewModel(app) {
         if (s.route == target) return
         val topLevel = setOf(AppRoute.Home, AppRoute.Likes, AppRoute.Downloads, AppRoute.Library)
         val nextHist = if (target in topLevel) emptyList() else (s.navHistory + s.route).takeLast(20)
-        _ui.value = s.copy(route = target, navHistory = nextHist, fullPlayerOpen = false)
+        if (target == AppRoute.Import && !s.importMenuSeen) {
+            prefs.edit().putBoolean("import_menu_seen", true).apply()
+        }
+        _ui.value = s.copy(
+            route = target,
+            navHistory = nextHist,
+            fullPlayerOpen = false,
+            importMenuSeen = s.importMenuSeen || target == AppRoute.Import,
+        )
         when (target) {
             is AppRoute.Artist -> loadArtist(target.id)
             is AppRoute.Album -> loadAlbum(target.id)
@@ -591,6 +609,94 @@ class CosmosViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeModal() {
         _ui.value = _ui.value.copy(transferModal = null)
+    }
+
+    fun clearImportStatus() {
+        _ui.update {
+            it.copy(
+                importStatusOk = null,
+                importStatusErr = null,
+                importResultPlaylistId = null,
+                importResultLikes = false,
+            )
+        }
+    }
+
+    fun runExternalImport(
+        kind: String,
+        input: String,
+        destMode: String,
+        destValue: String,
+    ) {
+        if (_ui.value.importBusy) return
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) {
+            _ui.update { it.copy(importStatusErr = "Заполни поле ссылки, ника или токена", importStatusOk = null) }
+            return
+        }
+        _ui.update {
+            it.copy(
+                importBusy = true,
+                importStatusOk = null,
+                importStatusErr = null,
+                importResultPlaylistId = null,
+                importResultLikes = false,
+            )
+        }
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { CosmosCore.nativeImportExternal(kind, trimmed, destMode, destValue) }
+                    .getOrElse { """{"error":"${it.message?.replace("\"", "'") ?: "Ошибка импорта"}"}""" }
+            }
+            val o = runCatching { JSONObject(raw) }.getOrNull()
+            if (o == null || o.has("error")) {
+                _ui.update {
+                    it.copy(
+                        importBusy = false,
+                        importStatusErr = o?.optString("error")?.ifBlank { null } ?: "Ошибка импорта",
+                    )
+                }
+            } else {
+                val likes = JsonParsers.parseTracks(o.optJSONArray("likes"))
+                val pls = JsonParsers.parsePlaylists(o.optJSONArray("playlists"))
+                val pid = o.optString("playlistId").takeIf { it.isNotBlank() && it != "null" }
+                val msg = o.optString("message").ifBlank { "Импорт завершён" }
+                _ui.update {
+                    it.copy(
+                        importBusy = false,
+                        likes = likes,
+                        likedIds = likes.mapTo(HashSet()) { t -> t.id },
+                        playlists = pls,
+                        importStatusOk = msg,
+                        importResultPlaylistId = pid,
+                        importResultLikes = destMode == "likes",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cloneAlbumToPlaylist(albumId: String, title: String, tracks: List<Track>) {
+        if (tracks.isEmpty() || albumId in _ui.value.clonedAlbumIds) return
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                val arr = JSONArray()
+                tracks.forEach { t ->
+                    runCatching { arr.put(JSONObject(t.rawJson)) }
+                }
+                CosmosCore.nativeClonePlaylist(title, arr.toString())
+            }
+            val o = runCatching { JSONObject(raw) }.getOrNull()
+            if (o != null && !o.has("error")) {
+                val pls = JsonParsers.parsePlaylists(o.optJSONArray("playlists"))
+                _ui.update {
+                    it.copy(
+                        playlists = pls,
+                        clonedAlbumIds = it.clonedAlbumIds + albumId,
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {

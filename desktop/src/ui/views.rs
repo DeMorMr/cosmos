@@ -403,6 +403,52 @@ fn soft_pill(
         .child(label)
 }
 
+fn download_all_pill(
+    id: &'static str,
+    app: &CosmosApp,
+    list_arc: std::sync::Arc<Vec<Track>>,
+    cx: &mut Context<CosmosApp>,
+) -> impl IntoElement {
+    let active_progs: Vec<f32> = list_arc
+        .iter()
+        .filter_map(|t| app.download_progress.get(&t.id).copied())
+        .collect();
+    let active_dl_count = active_progs.len();
+    let avg_prog = if active_dl_count > 0 {
+        active_progs.iter().sum::<f32>() / active_dl_count as f32
+    } else {
+        0.0
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(13.))
+        .py(px(7.))
+        .rounded_full()
+        .bg(c(BG_PILL))
+        .hover(|s| s.bg(c(0xffffff24)))
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(WHITE))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.download_all_tracks(list_arc.to_vec(), cx);
+        }))
+        .child(if active_dl_count > 0 {
+            render_dl_ring(avg_prog, 15.0).into_any_element()
+        } else {
+            icons::icon(icons::DOWNLOAD, 13.0, c(WHITE)).into_any_element()
+        })
+        .child(if active_dl_count > 0 {
+            format!("Скачивание ({})", active_dl_count)
+        } else {
+            "Скачать все".to_string()
+        })
+}
+
 fn header_block(
     title: impl Into<SharedString>,
     subtitle: Option<String>,
@@ -579,47 +625,12 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                             .child("Слушать"),
                     )
                 })
-                .child({
-                    let dl_all_list = std::sync::Arc::clone(&list_arc);
-                    let active_progs: Vec<f32> = dl_all_list
-                        .iter()
-                        .filter_map(|t| app.download_progress.get(&t.id).copied())
-                        .collect();
-                    let active_dl_count = active_progs.len();
-                    let avg_prog = if active_dl_count > 0 {
-                        active_progs.iter().sum::<f32>() / active_dl_count as f32
-                    } else {
-                        0.0
-                    };
-                    div()
-                        .id("likes-dl-all")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(13.))
-                        .py(px(7.))
-                        .rounded_full()
-                        .bg(c(BG_PILL))
-                        .hover(|s| s.bg(c(0xffffff24)))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(WHITE))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.download_all_tracks(dl_all_list.to_vec(), cx);
-                        }))
-                        .child(if active_dl_count > 0 {
-                            render_dl_ring(avg_prog, 15.0).into_any_element()
-                        } else {
-                            icons::icon(icons::DOWNLOAD, 13.0, c(WHITE)).into_any_element()
-                        })
-                        .child(if active_dl_count > 0 {
-                            format!("Скачивание ({})", active_dl_count)
-                        } else {
-                            "Скачать все".to_string()
-                        })
-                })
+                .child(download_all_pill(
+                    "likes-dl-all",
+                    app,
+                    std::sync::Arc::clone(&list_arc),
+                    cx,
+                ))
                 .child(soft_pill(
                     "likes-export",
                     icons::UPLOAD,
@@ -629,7 +640,7 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                 ))
                 .child(soft_pill(
                     "likes-import",
-                    icons::DOWNLOAD,
+                    icons::IMPORT_IN,
                     "Импорт",
                     |this, cx| this.open_import_modal(true, cx),
                     cx,
@@ -998,7 +1009,7 @@ pub fn render_library(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Into
                 ))
                 .child(soft_pill(
                     "lib-import",
-                    icons::DOWNLOAD,
+                    icons::IMPORT_IN,
                     "Импорт",
                     |this, cx| this.open_import_modal(false, cx),
                     cx,
@@ -1491,6 +1502,14 @@ pub fn render_playlist(
                         .items_center()
                         .gap(px(8.))
                         .flex_shrink_0()
+                        .when(!list_arc.is_empty(), |el| {
+                            el.child(download_all_pill(
+                                "pl-dl-all",
+                                app,
+                                std::sync::Arc::clone(&list_arc),
+                                cx,
+                            ))
+                        })
                         .child(soft_pill(
                             "pl-export",
                             icons::UPLOAD,

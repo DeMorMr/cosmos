@@ -199,7 +199,7 @@ pub static IMP_SC: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 pub static IMP_YM: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 2.2C12.7 7.6 16.4 11.3 21.8 12C16.4 12.7 12.7 16.4 12 21.8C11.3 16.4 7.6 12.7 2.2 12C7.6 11.3 11.3 7.6 12 2.2Z"/></svg>"##.as_bytes();
 // Spotify: three clean tilted parallel curved arcs
 pub static IMP_SP: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-linecap="round"><path d="M3.4 8.6C9.2 6.8 15.6 7.3 20.6 10.2" stroke-width="2.4"/><path d="M4.8 13.1C9.7 11.6 15.1 12.0 19.3 14.5" stroke-width="2.1"/><path d="M6.2 17.3C10.2 16.2 14.5 16.5 17.9 18.5" stroke-width="1.8"/></svg>"##.as_bytes();
-pub static IMPORT_IN: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4 17.5V20h16v-2.5"/></svg>"##.as_bytes();
+pub static IMPORT_IN: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>"##.as_bytes();
 
 pub static X_ICON: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"##.as_bytes();
 

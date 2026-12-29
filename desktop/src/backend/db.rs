@@ -237,6 +237,10 @@ pub struct Database {
 }
 
 impl Database {
+    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         if let Some(parent) = path.as_ref().parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -369,7 +373,7 @@ impl Database {
     }
 
     pub fn add_like(&self, track: &Track) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let json = serde_json::to_string(track).unwrap_or_default();
         conn.execute(
             "INSERT OR IGNORE INTO likes (track_id, track_json, created_at) VALUES (?1, ?2, ?3)",
@@ -379,7 +383,7 @@ impl Database {
     }
 
     pub fn toggle_like(&self, track: &Track) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let exists: i64 = conn.query_row(
             "SELECT COUNT(*) FROM likes WHERE track_id = ?1",
             params![track.id],
@@ -399,7 +403,7 @@ impl Database {
     }
 
     pub fn get_likes(&self) -> Result<Vec<Track>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut stmt =
             conn.prepare("SELECT track_json FROM likes ORDER BY created_at DESC LIMIT 5000")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -413,7 +417,7 @@ impl Database {
     }
 
     pub fn get_playlists(&self) -> Result<Vec<Playlist>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, description, cover_url, created_at FROM playlists ORDER BY created_at DESC",
         )?;
@@ -457,7 +461,7 @@ impl Database {
     pub fn create_playlist(&self, name: &str, description: Option<&str>) -> Result<Playlist> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO playlists (id, name, description, cover_url, created_at) VALUES (?1, ?2, ?3, NULL, ?4)",
             params![id, name, description, now],
@@ -474,7 +478,7 @@ impl Database {
     }
 
     pub fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
             params![playlist_id],
@@ -484,7 +488,7 @@ impl Database {
     }
 
     pub fn add_to_playlist(&self, playlist_id: &str, track: &Track) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let pos: i64 = conn.query_row(
             "SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
             params![playlist_id],
@@ -505,7 +509,7 @@ impl Database {
     }
 
     pub fn remove_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
             params![playlist_id, track_id],
@@ -514,7 +518,7 @@ impl Database {
     }
 
     pub fn record_history(&self, track: &Track) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let json = serde_json::to_string(track).unwrap_or_default();
         conn.execute(
             "DELETE FROM history WHERE track_id = ?1",
@@ -532,7 +536,7 @@ impl Database {
     }
 
     pub fn get_history(&self, limit: usize) -> Result<Vec<Track>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut stmt =
             conn.prepare("SELECT track_json FROM history ORDER BY played_at DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |row| row.get::<_, String>(0))?;
@@ -546,13 +550,13 @@ impl Database {
     }
 
     pub fn clear_history(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM history", [])?;
         Ok(())
     }
 
     pub fn save_download(&self, rec: &DownloadRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute("DELETE FROM downloads WHERE track_id = ?1 OR file_path = ?2", params![rec.track_id, rec.file_path])?;
         conn.execute(
             "INSERT INTO downloads (id, track_id, title, artist, album, file_path, folder_path, cover_path, quality, platform, duration_sec, downloaded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -566,7 +570,7 @@ impl Database {
     }
 
     pub fn get_downloads(&self) -> Result<Vec<DownloadRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT id, track_id, title, artist, album, file_path, folder_path, cover_path, quality, platform, duration_sec, downloaded_at FROM downloads ORDER BY downloaded_at DESC",
         )?;
@@ -591,12 +595,12 @@ impl Database {
 
     pub fn remove_missing_downloads(&self) -> Result<()> {
         let rows: Vec<(String, String)> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.lock_conn();
             let mut stmt = conn.prepare("SELECT id, file_path FROM downloads")?;
             let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             mapped.flatten().collect()
         };
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         for (id, fp) in rows {
             if !Path::new(&fp).exists() {
                 let _ = conn.execute("DELETE FROM downloads WHERE id = ?1", params![id]);
@@ -606,7 +610,7 @@ impl Database {
     }
 
     pub fn has_download_path(&self, path: &str) -> bool {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM downloads WHERE LOWER(file_path) = LOWER(?1)",
@@ -618,7 +622,7 @@ impl Database {
     }
 
     pub fn get_settings(&self) -> Result<AppSettings> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let val: Option<String> = conn
             .query_row(
                 "SELECT value FROM settings WHERE key = 'app_settings'",
@@ -635,7 +639,7 @@ impl Database {
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let json = serde_json::to_string(settings).unwrap_or_default();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_settings', ?1)",
@@ -645,7 +649,7 @@ impl Database {
     }
 
     pub fn get_kv(&self, key: &str) -> Option<String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.query_row(
             "SELECT value FROM settings WHERE key = ?1",
             params![key],
@@ -670,7 +674,7 @@ impl Database {
         genre: Option<&str>,
         action: &str,
     ) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO wave_feedback (track_id, artist, genre, action, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![track_id, artist, genre, action, Utc::now().timestamp()],
@@ -888,7 +892,7 @@ impl Database {
     }
 
     pub fn import_bundle(&self, bundle: &CosmosBundle) -> Result<ImportStats> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         let now = Utc::now().timestamp();
 
@@ -1019,7 +1023,7 @@ impl Database {
     /// Imports all unique remote tracks from a `.cosmos` bundle (likes + playlist tracks)
     /// directly into the user's "Любимые" table.
     pub fn import_as_likes(&self, bundle: &CosmosBundle) -> Result<usize> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         let now = Utc::now().timestamp();
 
@@ -1057,7 +1061,7 @@ impl Database {
         let trimmed = artist_name.trim();
         let key = trimmed.to_lowercase();
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT OR REPLACE INTO blocked_artists (artist_key, artist_name, blocked_at) VALUES (?1, ?2, ?3)",
             params![key, trimmed, now],
@@ -1071,7 +1075,7 @@ impl Database {
 
     pub fn unblock_artist(&self, artist_key: &str) -> Result<()> {
         let key = artist_key.trim().to_lowercase();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         conn.execute(
             "DELETE FROM blocked_artists WHERE artist_key = ?1",
             params![key],
@@ -1137,7 +1141,7 @@ impl Database {
         };
 
         let now = Utc::now().timestamp();
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
 
         let existing: Option<(i64, i64, i64, f64, f64, Option<i64>, Option<i64>, Option<i64>)> = conn
             .query_row(
@@ -1221,7 +1225,7 @@ impl Database {
     }
 
     pub fn set_like_keep(&self, track: &Track, keep: bool) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let val = if keep { 1i64 } else { 0i64 };
         conn.execute(
             r#"INSERT INTO track_stats (track_id, artist, artist_id, title, duration_sec, keep_in_likes)
@@ -1509,7 +1513,7 @@ impl Database {
     }
 
     pub fn upsert_audio_profile(&self, p: &AudioProfile) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let now = Utc::now().timestamp();
         conn.execute(
             r#"
@@ -1650,7 +1654,7 @@ impl Database {
     }
 
     pub fn save_musicbrainz_cache(&self, m: &crate::models::MusicBrainzMeta) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.lock_conn();
         let now = Utc::now().timestamp();
         let genres_json = serde_json::to_string(&m.genres).unwrap_or_else(|_| "[]".to_string());
         conn.execute(
