@@ -266,10 +266,12 @@ pub async fn download_and_install_exe(
              while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 200 }}\n\
              Copy-Item -LiteralPath '{src}' -Destination '{dst}' -Force\n\
              Start-Process -FilePath '{dst}'\n\
-             Remove-Item -LiteralPath '{src}' -Force -ErrorAction SilentlyContinue\n",
+             Start-Sleep -Milliseconds 400\n\
+             Remove-Item -LiteralPath '{dir}' -Recurse -Force -ErrorAction SilentlyContinue\n",
             pid = pid,
             src = ps_escape(&dest_exe),
             dst = ps_escape(&cur_exe),
+            dir = ps_escape(&tmp_dir),
         );
         std::fs::write(&script_path, script)
             .map_err(|e| format!("Не удалось записать скрипт: {}", e))?;

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 /// raw encoded bytes in RAM.
 #[derive(Clone)]
 pub struct ImageCache {
-    dir: PathBuf,
+    dir: Arc<parking_lot::RwLock<PathBuf>>,
     http: Client,
     in_flight: Arc<Mutex<HashSet<String>>>,
     failed: Arc<Mutex<HashSet<String>>>,
@@ -60,8 +60,10 @@ fn cleanup_cover_cache_dir(dir: &Path) {
 }
 
 impl ImageCache {
-    pub fn new(http: Client) -> Self {
-        let dir = resolve_cache_dir();
+    pub fn new(http: Client, initial_dir: Option<PathBuf>) -> Self {
+        let dir = initial_dir
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(resolve_cache_dir);
         let _ = std::fs::create_dir_all(&dir);
         let dir_bg = dir.clone();
         std::thread::Builder::new()
@@ -69,7 +71,7 @@ impl ImageCache {
             .spawn(move || cleanup_cover_cache_dir(&dir_bg))
             .ok();
         Self {
-            dir,
+            dir: Arc::new(parking_lot::RwLock::new(dir)),
             http,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             failed: Arc::new(Mutex::new(HashSet::new())),
@@ -77,9 +79,18 @@ impl ImageCache {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn cache_dir(&self) -> &Path {
-        &self.dir
+    pub fn cache_dir(&self) -> PathBuf {
+        self.dir.read().clone()
+    }
+
+    pub fn set_cache_dir(&self, new_dir: PathBuf) -> Result<(), String> {
+        std::fs::create_dir_all(&new_dir)
+            .map_err(|e| format!("Не удалось создать папку: {}", e))?;
+        *self.dir.write() = new_dir;
+        if let Ok(mut cache) = self.mem_cache.lock() {
+            cache.clear();
+        }
+        Ok(())
     }
 
     fn key_for_url(url: &str) -> String {
@@ -113,18 +124,19 @@ impl ImageCache {
                 return entry.clone();
             }
         }
+        let cur_dir = self.dir.read().clone();
         let resolved = if !url.starts_with("https://") && !url.starts_with("http://") {
             let p = PathBuf::from(url);
             if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
                 None
-            } else if p.starts_with(&self.dir) && p.is_file() {
+            } else if p.starts_with(&cur_dir) && p.is_file() {
                 Some(p)
             } else {
                 None
             }
         } else if url.starts_with("https://") {
             let key = Self::key_for_url(url);
-            let path = self.dir.join(format!("{}.{}", key, Self::ext_for_url(url)));
+            let path = cur_dir.join(format!("{}.{}", key, Self::ext_for_url(url)));
             if path.exists() { Some(path) } else { None }
         } else {
             None
@@ -166,7 +178,7 @@ impl ImageCache {
         }
 
         let http = self.http.clone();
-        let dir = self.dir.clone();
+        let dir = self.dir.read().clone();
         let in_flight = self.in_flight.clone();
         let failed = self.failed.clone();
         let mem_cache = self.mem_cache.clone();

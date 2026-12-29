@@ -419,6 +419,8 @@ pub struct CosmosApp {
     pub analog_candidates: Vec<Track>,
     pub analog_active_mirror_id: Option<String>,
     pub shortcut_status: Option<(bool, String)>,
+    pub storage_status: Option<(bool, String)>,
+    pub pending_db_path: Option<PathBuf>,
 
     // Cached Arc<Vec<Track>> snapshots to avoid cloning 1,500+ tracks every frame at 180 Hz
     pub list_arc_cache: std::cell::RefCell<HashMap<String, (u64, Arc<Vec<Track>>)>>,
@@ -446,8 +448,14 @@ impl CosmosApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let saved_settings = state.db.get_settings().unwrap_or_default();
+        let initial_cover_dir = if saved_settings.cover_cache_dir.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(saved_settings.cover_cache_dir.trim()))
+        };
         let audio = Arc::new(AudioEngine::new());
-        let images = ImageCache::new(state.http.clone());
+        let images = ImageCache::new(state.http.clone(), initial_cover_dir);
         let focus_handle = cx.focus_handle();
 
         let likes = state.db.get_likes().unwrap_or_default();
@@ -481,7 +489,6 @@ impl CosmosApp {
         let blocked_artists = state.db.get_blocked_artists();
         let insights = state.db.get_likes_insights();
 
-        let saved_settings = state.db.get_settings().unwrap_or_default();
         let import_menu_seen = state.db.get_kv("import_menu_seen").as_deref() == Some("1");
         audio.set_eq(saved_settings.eq_enabled, saved_settings.eq_bands);
         let saved_style = VibeStyle::from_str(&saved_settings.vibe_style);
@@ -547,7 +554,11 @@ impl CosmosApp {
             pending_seek_after_load: None,
             musicbrainz_enabled: saved_settings.musicbrainz_enabled,
             mb_current: None,
-            github_repo: saved_settings.github_repo,
+            github_repo: if saved_settings.github_repo.trim().is_empty() {
+                "imsosha/cosmos".to_string()
+            } else {
+                saved_settings.github_repo
+            },
             update_state: UpdateState::Idle,
             settings_focus: None,
             audio_profiles,
@@ -574,6 +585,8 @@ impl CosmosApp {
             stream_url_cache: Arc::new(Mutex::new(HashMap::new())),
             blocked_artists,
             shortcut_status: None,
+            storage_status: None,
+            pending_db_path: None,
             insights,
             insights_tab: InsightsTab::Cleanup,
             home_feed: None,
@@ -765,7 +778,158 @@ impl CosmosApp {
             s.discord_invite_mode = self.discord_invite_mode;
             s.musicbrainz_enabled = self.musicbrainz_enabled;
             s.github_repo = self.github_repo.clone();
+            s.download_dir = self.state.current_downloads_dir().to_string_lossy().to_string();
+            s.cover_cache_dir = self.images.cache_dir().to_string_lossy().to_string();
             let _ = self.state.db.save_settings(&s);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn pick_folder_windows(title: &str, initial: &std::path::Path) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt;
+        let esc = |s: &str| s.replace('\'', "''");
+        let init_str = initial.to_string_lossy().to_string();
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms;\n\
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog;\n\
+             $d.Description = '{title}';\n\
+             $d.ShowNewFolderButton = $true;\n\
+             if (Test-Path -LiteralPath '{init}') {{ $d.SelectedPath = '{init}' }};\n\
+             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }}",
+            title = esc(title),
+            init = esc(&init_str),
+        );
+        let out = std::process::Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(0x08000000)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(chosen))
+        }
+    }
+
+    pub fn choose_downloads_dir(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let initial = self.state.current_downloads_dir();
+            let (tx, rx) = async_channel::bounded(1);
+            self.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    Self::pick_folder_windows("Выбери папку для музыки (MP3)", &initial)
+                })
+                .await
+                .ok()
+                .flatten();
+                let _ = tx.send(res).await;
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Some(path)) = rx.recv().await {
+                    let _ = this.update(cx, |app, cx| {
+                        match app.state.set_downloads_dir(path.clone()) {
+                            Ok(()) => {
+                                app.save_current_settings();
+                                app.storage_status = Some((
+                                    true,
+                                    format!("Папка музыки обновлена: {}", path.display()),
+                                ));
+                            }
+                            Err(e) => app.storage_status = Some((false, e)),
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub fn choose_cover_cache_dir(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let initial = self.images.cache_dir();
+            let (tx, rx) = async_channel::bounded(1);
+            self.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    Self::pick_folder_windows("Выбери папку для кэша обложек", &initial)
+                })
+                .await
+                .ok()
+                .flatten();
+                let _ = tx.send(res).await;
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Some(path)) = rx.recv().await {
+                    let _ = this.update(cx, |app, cx| {
+                        match app.images.set_cache_dir(path.clone()) {
+                            Ok(()) => {
+                                app.save_current_settings();
+                                app.storage_status = Some((
+                                    true,
+                                    format!("Кэш обложек перенесён: {}", path.display()),
+                                ));
+                            }
+                            Err(e) => app.storage_status = Some((false, e)),
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub fn choose_db_dir(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let initial = self
+                .state
+                .db_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let cur_db = self.state.db_path.clone();
+            let (tx, rx) = async_channel::bounded(1);
+            self.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    Self::pick_folder_windows("Выбери папку для базы данных (cosmos.db)", &initial)
+                })
+                .await
+                .ok()
+                .flatten();
+                let _ = tx.send(res).await;
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Some(dir)) = rx.recv().await {
+                    let _ = this.update(cx, |app, cx| {
+                        match crate::backend::save_db_location_override(&dir) {
+                            Ok(target_db) => {
+                                // Copy current DB safely only if target doesn't already have one
+                                if !target_db.exists() && cur_db.exists() {
+                                    let _ = std::fs::copy(&cur_db, &target_db);
+                                }
+                                app.pending_db_path = Some(target_db.clone());
+                                app.storage_status = Some((
+                                    true,
+                                    format!(
+                                        "База переключена на {} — перезапусти Cosmos",
+                                        target_db.display()
+                                    ),
+                                ));
+                            }
+                            Err(e) => app.storage_status = Some((false, e)),
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         }
     }
 

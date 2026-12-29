@@ -785,7 +785,7 @@ pub fn render_downloads(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl In
                     "Папка",
                     |this, _| {
                         let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
-                            .arg(&this.state.downloads_dir)
+                            .arg(this.state.current_downloads_dir())
                             .spawn();
                     },
                     cx,
@@ -3459,35 +3459,106 @@ pub fn render_settings(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Int
         )],
     );
 
+    let dl_dir = app.state.current_downloads_dir();
+    let dl_dir_open = dl_dir.clone();
+    let cover_dir = app.images.cache_dir();
+    let cover_dir_open = cover_dir.clone();
+    let db_path = app
+        .pending_db_path
+        .clone()
+        .unwrap_or_else(|| app.state.db_path.clone());
+    let db_dir_open = db_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| db_path.clone());
+    let storage_note = app.storage_status.as_ref().map(|(ok, msg)| {
+        if *ok {
+            msg.clone()
+        } else {
+            format!("Ошибка: {}", msg)
+        }
+    });
+
     let storage_group = group_card(
         "Хранилище",
-        None,
+        storage_note.as_deref(),
         vec![
             settings_row(
-                icons::DATABASE,
-                "База данных SQLite",
-                app.state.db_path.to_string_lossy().to_string(),
+                icons::FOLDER_OPEN,
+                "Папка музыки (MP3)",
+                dl_dir.to_string_lossy().to_string(),
                 div()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded_full()
-                    .bg(c(SURFACE_3))
-                    .text_size(px(TYPE_CAPTION))
-                    .text_color(c(TEXT_SECONDARY))
-                    .child("WAL")
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .child(
+                        btn_secondary_style(div().id("set-pick-dl"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choose_downloads_dir(cx);
+                            }))
+                            .child("Выбрать"),
+                    )
+                    .child(
+                        btn_secondary_style(div().id("set-open-dl"))
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
+                                    .arg(&dl_dir_open)
+                                    .spawn();
+                            }))
+                            .child("Открыть"),
+                    )
                     .into_any_element(),
             ),
             settings_row(
-                icons::FOLDER_OPEN,
-                "Папка загрузок",
-                app.state.downloads_dir.to_string_lossy().to_string(),
-                btn_secondary_style(div().id("set-open-dl"))
-                    .on_click(cx.listener(|this, _, _, _| {
-                        let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
-                            .arg(&this.state.downloads_dir)
-                            .spawn();
-                    }))
-                    .child("Открыть")
+                icons::DISC,
+                "Кэш обложек",
+                cover_dir.to_string_lossy().to_string(),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .child(
+                        btn_secondary_style(div().id("set-pick-covers"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choose_cover_cache_dir(cx);
+                            }))
+                            .child("Выбрать"),
+                    )
+                    .child(
+                        btn_secondary_style(div().id("set-open-covers"))
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
+                                    .arg(&cover_dir_open)
+                                    .spawn();
+                            }))
+                            .child("Открыть"),
+                    )
+                    .into_any_element(),
+            ),
+            settings_row(
+                icons::DATABASE,
+                "База данных SQLite",
+                db_path.to_string_lossy().to_string(),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .child(
+                        btn_secondary_style(div().id("set-pick-db"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.choose_db_dir(cx);
+                            }))
+                            .child("Выбрать"),
+                    )
+                    .child(
+                        btn_secondary_style(div().id("set-open-db"))
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                let _ = std::process::Command::new(r"C:\Windows\explorer.exe")
+                                    .arg(&db_dir_open)
+                                    .spawn();
+                            }))
+                            .child("Открыть"),
+                    )
                     .into_any_element(),
             ),
         ],

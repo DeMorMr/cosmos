@@ -132,8 +132,9 @@ pub async fn download_track_to_mp3(
     let artist_dir_name = sanitize_filename(&track.artist);
     let album_dir_name = sanitize_filename(&album_name);
     let file_stem = sanitize_filename(&track.title);
-    let album_dir = state.downloads_dir.join(&artist_dir_name).join(&album_dir_name);
-    if !album_dir.starts_with(&state.downloads_dir) {
+    let dl_root = state.current_downloads_dir();
+    let album_dir = dl_root.join(&artist_dir_name).join(&album_dir_name);
+    if !album_dir.starts_with(&dl_root) {
         return Err("Некорректный путь сохранения".to_string());
     }
     tokio::fs::create_dir_all(&album_dir)

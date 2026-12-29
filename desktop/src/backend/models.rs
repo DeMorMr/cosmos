@@ -202,16 +202,22 @@ pub struct AppSettings {
     pub discord_invite_mode: bool,
     #[serde(default = "default_true")]
     pub musicbrainz_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_github_repo")]
     pub github_repo: String,
     #[serde(default)]
+    pub cover_cache_dir: String,
+    #[serde(default)]
     pub vk_token: Option<String>,
+}
+
+fn default_github_repo() -> String {
+    "imsosha/cosmos".to_string()
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            download_dir: r"E:\cosmos\downloads".to_string(),
+            download_dir: String::new(),
             quality: "128".to_string(),
             default_platform: "sound_cloud".to_string(),
             eq_enabled: true,
@@ -231,7 +237,8 @@ impl Default for AppSettings {
             discord_display_mode: 1,
             discord_invite_mode: false,
             musicbrainz_enabled: true,
-            github_repo: String::new(),
+            github_repo: default_github_repo(),
+            cover_cache_dir: String::new(),
             vk_token: None,
         }
     }
