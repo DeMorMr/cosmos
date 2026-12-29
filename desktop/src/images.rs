@@ -175,22 +175,34 @@ impl ImageCache {
         let final_path = dir.join(format!("{}.{}", key, ext));
 
         rt.spawn(async move {
+            let mut candidates = vec![url.clone()];
+            if url.contains("sndcdn.com") {
+                if url.contains("-t500x500.") {
+                    candidates.push(url.replace("-t500x500.", "-large."));
+                    candidates.push(url.replace("-t500x500.", "-t300x300."));
+                } else if url.contains("-t200x200.") {
+                    candidates.push(url.replace("-t200x200.", "-large."));
+                }
+            }
             let mut ok = false;
-            if let Ok(resp) = http.get(&url).send().await {
-                if resp.status().is_success()
-                    && resp.content_length().unwrap_or(0) <= MAX_IMAGE_BYTES as u64
-                {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if bytes.len() > 64
-                            && bytes.len() <= MAX_IMAGE_BYTES
-                            && is_image_magic(&bytes)
-                        {
-                            let tmp_path = dir.join(format!("{}.{}.tmp", key, ext));
-                            if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-                                if tokio::fs::rename(&tmp_path, &final_path).await.is_ok() {
-                                    ok = true;
-                                } else {
-                                    let _ = tokio::fs::remove_file(&tmp_path).await;
+            for cand_url in candidates {
+                if let Ok(resp) = http.get(&cand_url).send().await {
+                    if resp.status().is_success()
+                        && resp.content_length().unwrap_or(0) <= MAX_IMAGE_BYTES as u64
+                    {
+                        if let Ok(bytes) = resp.bytes().await {
+                            if bytes.len() > 64
+                                && bytes.len() <= MAX_IMAGE_BYTES
+                                && is_image_magic(&bytes)
+                            {
+                                let tmp_path = dir.join(format!("{}.{}.tmp", key, ext));
+                                if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+                                    if tokio::fs::rename(&tmp_path, &final_path).await.is_ok() {
+                                        ok = true;
+                                        break;
+                                    } else {
+                                        let _ = tokio::fs::remove_file(&tmp_path).await;
+                                    }
                                 }
                             }
                         }

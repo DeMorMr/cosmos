@@ -286,19 +286,31 @@ class CosmosViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun playFromQueue(track: Track, queue: List<Track>, isWave: Boolean = false) {
+    fun playFromQueue(track: Track, queue: List<Track>, isWave: Boolean = false, startIndex: Int? = null) {
+        val finalQueue = if (queue.isEmpty()) listOf(track) else queue
+        val curQueue = _ui.value.queue
+        val sameQueue = curQueue.size == finalQueue.size &&
+            curQueue.indices.all { curQueue[it].id == finalQueue[it].id }
         val prev = _ui.value.currentTrack
-        if (prev != null && prev.id != track.id) {
+        if (sameQueue && isWave && prev != null && prev.id != track.id) {
             backStack.add(prev)
             if (backStack.size > 80) backStack.removeAt(0)
         }
-        val finalQueue = if (queue.isEmpty()) listOf(track) else queue
-        val idx = finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val idx = startIndex
+            ?.takeIf { it in finalQueue.indices && finalQueue[it].id == track.id }
+            ?: finalQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        if (!sameQueue) {
+            backStack.clear()
+        } else if (!isWave && !_ui.value.shuffle) {
+            backStack.clear()
+        }
+        val nextShuffle = if (!sameQueue && !isWave) false else _ui.value.shuffle
         _ui.value = _ui.value.copy(
             currentTrack = track,
             queue = finalQueue,
             currentIndex = idx,
             myWaveActive = isWave,
+            shuffle = nextShuffle,
         )
         startTrackAudio(track)
     }

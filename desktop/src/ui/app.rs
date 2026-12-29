@@ -298,6 +298,7 @@ pub struct CosmosApp {
 
     // Local DB snapshots
     pub likes: Vec<Track>,
+    pub likes_view_snapshot: Vec<Track>,
     pub liked_ids: HashSet<String>,
     pub playlists: Vec<Playlist>,
     pub creating_playlist: bool,
@@ -332,6 +333,9 @@ pub struct CosmosApp {
 
     pub artist_loading: bool,
     pub artist_profile: Option<ArtistProfile>,
+    pub artist_tracks_more_loading: bool,
+    pub artist_albums_more_loading: bool,
+    pub artist_playlists_more_loading: bool,
     pub album_loading: bool,
     pub album_detail: Option<AlbumDetail>,
 
@@ -486,7 +490,8 @@ impl CosmosApp {
             dock_shared,
             dock_window: None,
             dock_cmd_tx,
-            likes,
+            likes: likes.clone(),
+            likes_view_snapshot: likes,
             liked_ids,
             playlists,
             creating_playlist: false,
@@ -518,6 +523,9 @@ impl CosmosApp {
             lyric_search_hits: Vec::new(),
             artist_loading: false,
             artist_profile: None,
+            artist_tracks_more_loading: false,
+            artist_albums_more_loading: false,
+            artist_playlists_more_loading: false,
             album_loading: false,
             album_detail: None,
             queue: Vec::new(),
@@ -1786,6 +1794,7 @@ impl CosmosApp {
         match route {
             Route::Likes => {
                 self.reload_local_db();
+                self.likes_view_snapshot = self.likes.clone();
                 self.prefetch_covers_for_tracks(self.likes.clone(), cx);
             }
             Route::History => {
@@ -1820,6 +1829,10 @@ impl CosmosApp {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.nav_history.pop() {
+            if matches!(prev, Route::Likes) {
+                self.reload_local_db();
+                self.likes_view_snapshot = self.likes.clone();
+            }
             self.route = prev;
             cx.notify();
         }
@@ -1828,6 +1841,9 @@ impl CosmosApp {
     fn load_artist(&mut self, user_id: String, cx: &mut Context<Self>) {
         self.artist_loading = true;
         self.artist_profile = None;
+        self.artist_tracks_more_loading = false;
+        self.artist_albums_more_loading = false;
+        self.artist_playlists_more_loading = false;
         let http = self.state.http.clone();
         let (tx, rx) = async_channel::bounded(1);
         self.rt.spawn(async move {
@@ -1842,12 +1858,12 @@ impl CosmosApp {
                         if let Some(a) = &p.artist.avatar_url {
                             urls.push(hero_url(a));
                         }
-                        for t in p.top_tracks.iter().take(20) {
+                        for t in p.top_tracks.iter().chain(p.tracks.iter()) {
                             if let Some(u) = &t.cover_url {
                                 urls.push(thumb_url(u));
                             }
                         }
-                        for al in p.albums.iter().take(12) {
+                        for al in p.albums.iter().chain(p.playlists.iter()) {
                             if let Some(u) = &al.cover_url {
                                 urls.push(hero_url(u));
                             }
@@ -1856,6 +1872,147 @@ impl CosmosApp {
                     }
                     app.artist_profile = prof;
                     app.artist_loading = false;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_more_artist_tracks(&mut self, cx: &mut Context<Self>) {
+        if self.artist_tracks_more_loading {
+            return;
+        }
+        let Some(href) = self
+            .artist_profile
+            .as_ref()
+            .and_then(|p| p.tracks_next_href.clone())
+        else {
+            return;
+        };
+        self.artist_tracks_more_loading = true;
+        cx.notify();
+        let http = self.state.http.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.rt.spawn(async move {
+            let res = soundcloud::fetch_artist_tracks_page(&http, &href).await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((more, next)) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.artist_tracks_more_loading = false;
+                    let mut urls = Vec::new();
+                    if let Some(prof) = &mut app.artist_profile {
+                        let existing: HashSet<String> =
+                            prof.tracks.iter().map(|t| t.id.clone()).collect();
+                        for t in more {
+                            if !existing.contains(&t.id) {
+                                if let Some(u) = &t.cover_url {
+                                    urls.push(thumb_url(u));
+                                }
+                                prof.tracks.push(t);
+                            }
+                        }
+                        prof.tracks_next_href = next;
+                    }
+                    if !urls.is_empty() {
+                        app.prefetch_urls(urls, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_more_artist_albums(&mut self, cx: &mut Context<Self>) {
+        if self.artist_albums_more_loading {
+            return;
+        }
+        let Some(href) = self
+            .artist_profile
+            .as_ref()
+            .and_then(|p| p.albums_next_href.clone())
+        else {
+            return;
+        };
+        self.artist_albums_more_loading = true;
+        cx.notify();
+        let http = self.state.http.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.rt.spawn(async move {
+            let res = soundcloud::fetch_artist_collections_page(&http, &href, true).await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((more, next)) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.artist_albums_more_loading = false;
+                    let mut urls = Vec::new();
+                    if let Some(prof) = &mut app.artist_profile {
+                        let existing: HashSet<String> =
+                            prof.albums.iter().map(|a| a.id.clone()).collect();
+                        for al in more {
+                            if !existing.contains(&al.id) {
+                                if let Some(u) = &al.cover_url {
+                                    urls.push(hero_url(u));
+                                }
+                                prof.albums.push(al);
+                            }
+                        }
+                        prof.albums_next_href = next;
+                    }
+                    if !urls.is_empty() {
+                        app.prefetch_urls(urls, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn load_more_artist_playlists(&mut self, cx: &mut Context<Self>) {
+        if self.artist_playlists_more_loading {
+            return;
+        }
+        let Some(href) = self
+            .artist_profile
+            .as_ref()
+            .and_then(|p| p.playlists_next_href.clone())
+        else {
+            return;
+        };
+        self.artist_playlists_more_loading = true;
+        cx.notify();
+        let http = self.state.http.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.rt.spawn(async move {
+            let res = soundcloud::fetch_artist_collections_page(&http, &href, false).await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((more, next)) = rx.recv().await {
+                let _ = this.update(cx, |app, cx| {
+                    app.artist_playlists_more_loading = false;
+                    let mut urls = Vec::new();
+                    if let Some(prof) = &mut app.artist_profile {
+                        let existing: HashSet<String> =
+                            prof.playlists.iter().map(|a| a.id.clone()).collect();
+                        for pl in more {
+                            if !existing.contains(&pl.id) {
+                                if let Some(u) = &pl.cover_url {
+                                    urls.push(hero_url(u));
+                                }
+                                prof.playlists.push(pl);
+                            }
+                        }
+                        prof.playlists_next_href = next;
+                    }
+                    if !urls.is_empty() {
+                        app.prefetch_urls(urls, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -1880,7 +2037,7 @@ impl CosmosApp {
                         if let Some(u) = &a.album.cover_url {
                             urls.push(hero_url(u));
                         }
-                        for t in a.tracks.iter().take(30) {
+                        for t in &a.tracks {
                             if let Some(u) = &t.cover_url {
                                 urls.push(thumb_url(u));
                             }
@@ -1949,17 +2106,17 @@ impl CosmosApp {
                             urls.push(hero_url(u));
                         }
                     }
-                    for a in res.artists.iter().take(6) {
+                    for a in &res.artists {
                         if let Some(u) = &a.avatar_url {
                             urls.push(hero_url(u));
                         }
                     }
-                    for al in res.albums.iter().take(6) {
+                    for al in res.albums.iter().chain(res.playlists.iter()) {
                         if let Some(u) = &al.cover_url {
                             urls.push(hero_url(u));
                         }
                     }
-                    for t in res.tracks.iter().take(25) {
+                    for t in res.top_artist_tracks.iter().chain(res.tracks.iter()) {
                         if let Some(u) = &t.cover_url {
                             urls.push(thumb_url(u));
                         }
@@ -2333,6 +2490,29 @@ impl CosmosApp {
         is_wave: bool,
         cx: &mut Context<Self>,
     ) {
+        self.play_from_queue_at(track, queue, None, is_wave, cx);
+    }
+
+    pub fn play_from_queue_at(
+        &mut self,
+        track: Track,
+        queue: Vec<Track>,
+        start_index: Option<usize>,
+        is_wave: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let new_queue = if queue.is_empty() {
+            vec![track.clone()]
+        } else {
+            queue
+        };
+        let same_queue = self.queue.len() == new_queue.len()
+            && self
+                .queue
+                .iter()
+                .zip(new_queue.iter())
+                .all(|(a, b)| a.id == b.id);
+
         if let Some(prev) = self.current_track.clone() {
             if prev.id != track.id {
                 let snap = self.audio.snapshot();
@@ -2353,21 +2533,38 @@ impl CosmosApp {
                         .await;
                     });
                 }
-                self.push_back_history(prev);
+                if same_queue && is_wave {
+                    self.push_back_history(prev);
+                }
             }
         }
+
+        // Switching to a new queue (or picking a specific track in an ordered playlist/album):
+        // clear cross-queue navigation stacks and stale shuffle so Prev/Next follow exact order!
         self.forward_stack.clear();
+        if !same_queue {
+            self.back_stack.clear();
+            if !is_wave {
+                self.shuffle = false;
+            }
+        } else if !is_wave && !self.shuffle {
+            self.back_stack.clear();
+        }
         self.my_wave_active = is_wave;
-        self.queue = if queue.is_empty() {
-            vec![track.clone()]
-        } else {
-            queue
-        };
-        self.current_index = self
-            .queue
-            .iter()
-            .position(|t| t.id == track.id)
-            .unwrap_or(0);
+        self.queue = new_queue;
+        self.current_index = start_index
+            .filter(|&i| {
+                self.queue
+                    .get(i)
+                    .map(|t| t.id == track.id)
+                    .unwrap_or(false)
+            })
+            .unwrap_or_else(|| {
+                self.queue
+                    .iter()
+                    .position(|t| t.id == track.id)
+                    .unwrap_or(0)
+            });
         self.rebuild_shuffle_bag();
         self.start_track_audio(track, cx);
     }

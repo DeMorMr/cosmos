@@ -122,6 +122,14 @@ pub struct ArtistProfile {
     pub top_tracks: Vec<Track>,
     pub tracks: Vec<Track>,
     pub albums: Vec<AlbumSummary>,
+    #[serde(default)]
+    pub playlists: Vec<AlbumSummary>,
+    #[serde(default)]
+    pub tracks_next_href: Option<String>,
+    #[serde(default)]
+    pub albums_next_href: Option<String>,
+    #[serde(default)]
+    pub playlists_next_href: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

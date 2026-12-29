@@ -363,7 +363,13 @@ pub fn render_home(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEle
                         .cursor_pointer()
                         .overflow_hidden()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.play_from_queue(t_play.clone(), (*q).clone(), false, cx);
+                            this.play_from_queue_at(
+                                t_play.clone(),
+                                (*q).clone(),
+                                Some(idx),
+                                false,
+                                cx,
+                            );
                         }))
                         .child(
                             div()

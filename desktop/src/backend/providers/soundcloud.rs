@@ -1227,6 +1227,83 @@ pub async fn get_artist_top_tracks(client: &Client, user_id: &str, limit: usize)
     vec![]
 }
 
+fn is_allowed_sc_next_href(url: &str) -> bool {
+    url.starts_with("https://api-v2.soundcloud.com/")
+        || url.starts_with("https://api.soundcloud.com/")
+}
+
+fn with_client_id(href: &str, cid: &str) -> String {
+    if href.contains("client_id=") {
+        href.to_string()
+    } else {
+        let sep = if href.contains('?') { '&' } else { '?' };
+        format!("{}{}client_id={}", href, sep, cid)
+    }
+}
+
+pub async fn fetch_artist_tracks_page(
+    client: &Client,
+    next_href: &str,
+) -> (Vec<Track>, Option<String>) {
+    if !is_allowed_sc_next_href(next_href) {
+        return (vec![], None);
+    }
+    let Some(cid) = get_client_id(client).await else {
+        return (vec![], None);
+    };
+    let page_url = with_client_id(next_href, &cid);
+    let Some(j) = sc_get_json(client, &page_url).await else {
+        return (vec![], None);
+    };
+    let tracks = j
+        .get("collection")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.as_slice())
+        .unwrap_or(&[]);
+    let parsed = parse_and_cache_tracks(tracks, 30).await;
+    let next = j
+        .get("next_href")
+        .and_then(|v| v.as_str())
+        .filter(|u| is_allowed_sc_next_href(u))
+        .map(|s| s.to_string());
+    (parsed, next)
+}
+
+pub async fn fetch_artist_collections_page(
+    client: &Client,
+    next_href: &str,
+    is_album: bool,
+) -> (Vec<AlbumSummary>, Option<String>) {
+    if !is_allowed_sc_next_href(next_href) {
+        return (vec![], None);
+    }
+    let Some(cid) = get_client_id(client).await else {
+        return (vec![], None);
+    };
+    let page_url = with_client_id(next_href, &cid);
+    let Some(j) = sc_get_json(client, &page_url).await else {
+        return (vec![], None);
+    };
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(arr) = j.get("collection").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(mut al) = parse_album_summary(item) {
+                al.is_album = is_album;
+                if seen.insert(al.id.clone()) {
+                    items.push(al);
+                }
+            }
+        }
+    }
+    let next = j
+        .get("next_href")
+        .and_then(|v| v.as_str())
+        .filter(|u| is_allowed_sc_next_href(u))
+        .map(|s| s.to_string());
+    (items, next)
+}
+
 pub async fn get_artist_profile(client: &Client, user_id: &str) -> Result<ArtistProfile, String> {
     let cid = get_client_id(client)
         .await
@@ -1238,15 +1315,15 @@ pub async fn get_artist_profile(client: &Client, user_id: &str) -> Result<Artist
         user_id, cid
     );
     let tr_url = format!(
-        "https://api-v2.soundcloud.com/users/{}/tracks?client_id={}&limit=50&linked_partitioning=1",
+        "https://api-v2.soundcloud.com/users/{}/tracks?client_id={}&limit=10&linked_partitioning=1",
         user_id, cid
     );
     let alb_url = format!(
-        "https://api-v2.soundcloud.com/users/{}/albums?client_id={}&limit=20",
+        "https://api-v2.soundcloud.com/users/{}/albums?client_id={}&limit=10&linked_partitioning=1",
         user_id, cid
     );
     let pl_url = format!(
-        "https://api-v2.soundcloud.com/users/{}/playlists_without_albums?client_id={}&limit=20",
+        "https://api-v2.soundcloud.com/users/{}/playlists_without_albums?client_id={}&limit=10&linked_partitioning=1",
         user_id, cid
     );
 
@@ -1267,72 +1344,76 @@ pub async fn get_artist_profile(client: &Client, user_id: &str) -> Result<Artist
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().to_string());
 
-    let top_tracks = if let Some(arr) = top_j.as_ref().and_then(|j| j.get("collection")).and_then(|v| v.as_array()) {
+    let top_tracks = if let Some(arr) = top_j
+        .as_ref()
+        .and_then(|j| j.get("collection"))
+        .and_then(|v| v.as_array())
+    {
         parse_and_cache_tracks(arr, 10).await
     } else {
         vec![]
     };
 
-    // Paginate ALL artist tracks (up to 4 pages = 200 tracks)
+    // Fetch only the first page (10 items) per section; more load on demand via «Ещё»
     let mut tracks: Vec<Track> = Vec::new();
     let mut seen_track_ids: HashSet<String> = HashSet::new();
-    let mut next_href: Option<String> = None;
+    let mut tracks_next_href: Option<String> = None;
 
     if let Some(ref j) = tr_j {
         if let Some(arr) = j.get("collection").and_then(|v| v.as_array()) {
-            for t in parse_and_cache_tracks(arr, 60).await {
+            for t in parse_and_cache_tracks(arr, 20).await {
                 if seen_track_ids.insert(t.id.clone()) {
                     tracks.push(t);
                 }
             }
         }
-        next_href = j
+        tracks_next_href = j
             .get("next_href")
             .and_then(|v| v.as_str())
+            .filter(|u| is_allowed_sc_next_href(u))
             .map(|s| s.to_string());
     }
 
-    for _page in 0..3 {
-        let Some(href) = next_href.take() else {
-            break;
-        };
-        let sep = if href.contains('?') { '&' } else { '?' };
-        let page_url = if href.contains("client_id=") {
-            href
-        } else {
-            format!("{}{}client_id={}", href, sep, cid)
-        };
-        let Some(j) = sc_get_json(client, &page_url).await else {
-            break;
-        };
-        if let Some(arr) = j.get("collection").and_then(|v| v.as_array()) {
-            if arr.is_empty() {
-                break;
-            }
-            for t in parse_and_cache_tracks(arr, 60).await {
-                if seen_track_ids.insert(t.id.clone()) {
-                    tracks.push(t);
-                }
-            }
-        }
-        next_href = j
-            .get("next_href")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-    }
-
-    let mut seen_alb = HashSet::new();
     let mut albums = Vec::new();
-    for j in [alb_j, pl_j].into_iter().flatten() {
+    let mut seen_alb = HashSet::new();
+    let mut albums_next_href: Option<String> = None;
+    if let Some(ref j) = alb_j {
         if let Some(arr) = j.get("collection").and_then(|v| v.as_array()) {
             for item in arr {
-                if let Some(al) = parse_album_summary(item) {
+                if let Some(mut al) = parse_album_summary(item) {
+                    al.is_album = true;
                     if seen_alb.insert(al.id.clone()) {
                         albums.push(al);
                     }
                 }
             }
         }
+        albums_next_href = j
+            .get("next_href")
+            .and_then(|v| v.as_str())
+            .filter(|u| is_allowed_sc_next_href(u))
+            .map(|s| s.to_string());
+    }
+
+    let mut playlists = Vec::new();
+    let mut seen_pl = HashSet::new();
+    let mut playlists_next_href: Option<String> = None;
+    if let Some(ref j) = pl_j {
+        if let Some(arr) = j.get("collection").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(mut pl) = parse_album_summary(item) {
+                    pl.is_album = false;
+                    if seen_pl.insert(pl.id.clone()) {
+                        playlists.push(pl);
+                    }
+                }
+            }
+        }
+        playlists_next_href = j
+            .get("next_href")
+            .and_then(|v| v.as_str())
+            .filter(|u| is_allowed_sc_next_href(u))
+            .map(|s| s.to_string());
     }
 
     let final_top = if top_tracks.is_empty() {
@@ -1349,6 +1430,10 @@ pub async fn get_artist_profile(client: &Client, user_id: &str) -> Result<Artist
         top_tracks: final_top,
         tracks,
         albums,
+        playlists,
+        tracks_next_href,
+        albums_next_href,
+        playlists_next_href,
     })
 }
 

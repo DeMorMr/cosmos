@@ -14,6 +14,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +51,15 @@ fun LikesScreen(
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
+    // Keep unliked tracks visible in place until leaving and re-entering Likes
+    val displayLikes = remember { mutableStateOf(likes) }
+    LaunchedEffect(likes.isNotEmpty()) {
+        if (displayLikes.value.isEmpty() && likes.isNotEmpty()) {
+            displayLikes.value = likes
+        }
+    }
+    val visibleLikes = displayLikes.value
+
     LazyColumn(
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = topPad, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -76,7 +88,7 @@ fun LikesScreen(
                         label = "Слушать",
                         icon = CosmosIcons.Play,
                         primary = true,
-                        onClick = { likes.firstOrNull()?.let { onPlayTrack(it, likes) } },
+                        onClick = { visibleLikes.firstOrNull()?.let { onPlayTrack(it, visibleLikes) } },
                     )
                     ActionPill(
                         label = "Экспорт",
@@ -93,13 +105,13 @@ fun LikesScreen(
                 }
             }
         }
-        itemsIndexed(likes, key = { i, t -> "lk_${t.id}_$i" }) { idx, t ->
+        itemsIndexed(visibleLikes, key = { i, t -> "lk_${t.id}_$i" }) { idx, t ->
             TrackRow(
                 track = t,
                 index = idx,
                 active = t.id == currentTrackId,
                 liked = t.id in likedIds,
-                onPlay = { onPlayTrack(t, likes) },
+                onPlay = { onPlayTrack(t, visibleLikes) },
                 onToggleLike = { onToggleLike(t) },
                 onArtistClick = t.artistId?.let { id -> { onOpenArtist(id) } },
             )

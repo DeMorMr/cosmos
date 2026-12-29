@@ -166,7 +166,7 @@ pub fn render_track_row_ext(
         .cursor_pointer()
         .w_full()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.play_from_queue(t_play.clone(), (*q_clone).clone(), is_wave, cx);
+            this.play_from_queue_at(t_play.clone(), (*q_clone).clone(), Some(idx), is_wave, cx);
         }))
         .child(
             div()
@@ -480,8 +480,13 @@ fn header_block(
 }
 
 pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoElement {
-    let list_arc = std::sync::Arc::new(app.likes.clone());
-    let list_play = app.likes.clone();
+    let visible = if app.likes_view_snapshot.is_empty() && !app.likes.is_empty() {
+        &app.likes
+    } else {
+        &app.likes_view_snapshot
+    };
+    let list_arc = std::sync::Arc::new(visible.clone());
+    let list_play = visible.clone();
     let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
     for (i, t) in list_arc.iter().enumerate() {
         rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "likes", cx));
@@ -512,7 +517,7 @@ pub fn render_likes(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoEl
                     div()
                         .text_size(px(12.5))
                         .text_color(c(TEXT_MUTED))
-                        .child(format!("{} треков", list_arc.len())),
+                        .child(format!("{} треков", app.likes.len())),
                 ),
         )
         .child(
@@ -762,7 +767,7 @@ pub fn render_downloads(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl In
                 .hover(|s| s.bg(if active { c(0xffffff1e) } else { c(0xffffff12) }))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.play_from_queue(t_play.clone(), q.clone(), false, cx);
+                    this.play_from_queue_at(t_play.clone(), q.clone(), Some(i), false, cx);
                 }))
                 .child(
                     div()
@@ -2027,7 +2032,6 @@ pub fn render_artist(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
     });
     let list_play = (*list_arc).clone();
     let artist_id_wave = prof.artist.id.clone();
-    let album_count = prof.albums.len();
     let mut rows = div().flex().flex_col().gap(px(1.)).w_full();
     for (i, t) in list_arc.iter().enumerate() {
         rows = rows.child(render_track_row(app, t, i, std::sync::Arc::clone(&list_arc), false, "art", cx));
@@ -2216,42 +2220,17 @@ pub fn render_artist(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                 .gap(px(8.))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(18.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(WHITE))
-                                .child("Популярные треки"),
-                        )
-                        .when(album_count > 0, |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(3.))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(format!("Все релизы ({})", album_count))
-                                    .child(icons::icon(
-                                        icons::CHEVRON_RIGHT,
-                                        13.0,
-                                        c(TEXT_SECONDARY),
-                                    )),
-                            )
-                        }),
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(WHITE))
+                        .child("Популярные треки"),
                 )
                 .child(rows),
         );
 
     if !prof.albums.is_empty() {
         let mut alb_row = div().grid().grid_cols(5).gap(px(12.)).w_full();
-        for al in prof.albums.iter().take(10) {
+        for al in &prof.albums {
             let aid = al.id.clone();
             let cov = al
                 .cover_url
@@ -2302,6 +2281,8 @@ pub fn render_artist(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                     ),
             );
         }
+        let has_more_alb = prof.albums_next_href.is_some();
+        let more_alb_loading = app.artist_albums_more_loading;
         content = content.child(
             div()
                 .flex()
@@ -2312,9 +2293,157 @@ pub fn render_artist(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl IntoE
                         .text_size(px(17.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(TEXT_PRIMARY))
-                        .child("Релизы"),
+                        .child(format!("Релизы ({})", prof.albums.len())),
                 )
-                .child(alb_row),
+                .child(alb_row)
+                .when(has_more_alb, |el| {
+                    el.child(
+                        div().pt(px(2.)).flex().flex_row().child(
+                            crate::ui::theme::btn_secondary_style(div().id("art-alb-more"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_more_artist_albums(cx);
+                                }))
+                                .child(if more_alb_loading {
+                                    "Загрузка..."
+                                } else {
+                                    "Ещё"
+                                }),
+                        ),
+                    )
+                }),
+        );
+    }
+
+    if !prof.playlists.is_empty() {
+        let mut pl_row = div().grid().grid_cols(5).gap(px(12.)).w_full();
+        for pl in &prof.playlists {
+            let pid = pl.id.clone();
+            let cov = pl
+                .cover_url
+                .as_deref()
+                .map(hero_url)
+                .and_then(|u| app.images.path_if_cached(&u));
+            pl_row = pl_row.child(
+                div()
+                    .id(SharedString::from(format!("art-pl-{}", pl.id)))
+                    .p(px(9.))
+                    .rounded(px(14.))
+                    .bg(c(0xffffff07))
+                    .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.))
+                    .overflow_hidden()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.navigate(Route::Album(pid.clone()), cx);
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .aspect_square()
+                            .rounded(px(11.))
+                            .overflow_hidden()
+                            .bg(c(BG_SURFACE))
+                            .child(if let Some(p) = cov {
+                                img(p)
+                                    .w_full()
+                                    .h_full()
+                                    .rounded(px(11.))
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element()
+                            } else {
+                                div().size_full().into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(pl.title.clone()),
+                    ),
+            );
+        }
+        let has_more_pl = prof.playlists_next_href.is_some();
+        let more_pl_loading = app.artist_playlists_more_loading;
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(format!("Плейлисты ({})", prof.playlists.len())),
+                )
+                .child(pl_row)
+                .when(has_more_pl, |el| {
+                    el.child(
+                        div().pt(px(2.)).flex().flex_row().child(
+                            crate::ui::theme::btn_secondary_style(div().id("art-pl-more"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_more_artist_playlists(cx);
+                                }))
+                                .child(if more_pl_loading {
+                                    "Загрузка..."
+                                } else {
+                                    "Ещё"
+                                }),
+                        ),
+                    )
+                }),
+        );
+    }
+
+    if !prof.tracks.is_empty() {
+        let all_arc = std::sync::Arc::new(prof.tracks.clone());
+        let mut all_rows = div().flex().flex_col().gap(px(1.)).w_full();
+        for (i, t) in all_arc.iter().enumerate() {
+            all_rows = all_rows.child(render_track_row(
+                app,
+                t,
+                i,
+                std::sync::Arc::clone(&all_arc),
+                false,
+                "art-all",
+                cx,
+            ));
+        }
+        let has_more_tr = prof.tracks_next_href.is_some();
+        let more_tr_loading = app.artist_tracks_more_loading;
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(format!("Треки ({})", prof.tracks.len())),
+                )
+                .child(all_rows)
+                .when(has_more_tr, |el| {
+                    el.child(
+                        div().pt(px(2.)).flex().flex_row().child(
+                            crate::ui::theme::btn_secondary_style(div().id("art-tr-more"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_more_artist_tracks(cx);
+                                }))
+                                .child(if more_tr_loading {
+                                    "Загрузка..."
+                                } else {
+                                    "Ещё"
+                                }),
+                        ),
+                    )
+                }),
         );
     }
 
@@ -2549,7 +2678,7 @@ pub fn render_insights(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Int
                 .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.play_from_queue(t_play.clone(), q.clone(), false, cx);
+                    this.play_from_queue_at(t_play.clone(), q.clone(), Some(i), false, cx);
                 }))
                 .child(
                     div()
