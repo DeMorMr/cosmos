@@ -12,8 +12,7 @@ fn skeuo_traffic_dot(
     id: &'static str,
     hi_hex: u32,
     lo_hex: u32,
-    _rim_hex: u32,
-    glyph: &'static str,
+    svg_bytes: &'static [u8],
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     div()
@@ -35,13 +34,9 @@ fn skeuo_traffic_dot(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(8.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(c(0x00000000))
-        .hover(|s| s.text_color(c(0x000000b8)))
         .active(|s| s.opacity(0.82))
         .on_click(move |_, window, cx| on_click(window, cx))
-        // Tiny top-left specular glass sheen dot matching radial-gradient(circle at 35% 30%, ...)
+        // Tiny top-left specular glass sheen dot
         .child(
             div()
                 .absolute()
@@ -51,7 +46,15 @@ fn skeuo_traffic_dot(
                 .rounded_full()
                 .bg(c(0xffffff88)),
         )
-        .child(glyph)
+        .child(
+            div()
+                .opacity(0.0)
+                .group_hover("traffic-lights", |s| s.opacity(0.78))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(svg_bytes, 8.0, c(0x000000ff))),
+        )
 }
 
 fn nav_row(
@@ -124,6 +127,7 @@ pub fn render_sidebar(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Into
         .items_center()
         .child(
             div()
+                .group("traffic-lights")
                 .flex()
                 .flex_row()
                 .items_center()
@@ -132,25 +136,22 @@ pub fn render_sidebar(app: &CosmosApp, cx: &mut Context<CosmosApp>) -> impl Into
                     "tl-close",
                     0xff8b83ff,
                     0xe84d45ff,
-                    0x9e251f99,
-                    "×",
+                    icons::TL_CLOSE,
                     |w, _| w.remove_window(),
                 ))
                 .child(skeuo_traffic_dot(
                     "tl-min",
                     0xffe584ff,
                     0xf2a91eff,
-                    0x9c6d0e99,
-                    "−",
+                    icons::TL_MIN,
                     |w, _| w.minimize_window(),
                 ))
                 .child(skeuo_traffic_dot(
                     "tl-max",
                     0x80f496ff,
                     0x20ba38ff,
-                    0x14752399,
-                    "+",
-                    |w, _| w.zoom_window(),
+                    icons::TL_MAX,
+                    |w, _| crate::tray::toggle_maximize_window(w),
                 )),
         )
         .child(

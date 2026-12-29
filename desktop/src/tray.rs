@@ -15,9 +15,10 @@ mod inner {
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetMessageW, LoadImageW,
-        RegisterClassW, TranslateMessage, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE,
-        MSG, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyIcon, DispatchMessageW, GetMessageW, IsZoomed,
+        LoadImageW, RegisterClassW, ShowWindowAsync, TranslateMessage, HICON, IMAGE_ICON,
+        LR_DEFAULTSIZE, LR_LOADFROMFILE, MSG, SW_MAXIMIZE, SW_RESTORE, WM_APP, WM_LBUTTONUP,
+        WM_RBUTTONUP, WNDCLASSW,
     };
 
     const WM_TRAY: u32 = WM_APP + 42;
@@ -31,6 +32,25 @@ mod inner {
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Proper maximize/restore toggle on Windows (GPUI's `zoom_window()` only maximizes).
+    pub fn toggle_maximize_window(window: &gpui::Window) {
+        let Ok(wh) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let hwnd = match wh.as_raw() {
+            RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut std::ffi::c_void),
+            _ => return,
+        };
+        unsafe {
+            let cmd = if IsZoomed(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_MAXIMIZE
+            };
+            let _ = ShowWindowAsync(hwnd, cmd);
+        }
     }
 
     /// Eliminates Windows 11 top DWM shadow/border hairline and enforces clean rounded corners.
@@ -152,4 +172,4 @@ mod inner {
 }
 
 #[cfg(target_os = "windows")]
-pub use inner::{configure_clean_window, spawn_tray_icon, TrayEvent};
+pub use inner::{configure_clean_window, spawn_tray_icon, toggle_maximize_window, TrayEvent};

@@ -188,6 +188,10 @@ pub static CHEVRON_RIGHT: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" vi
 
 pub static ARROW_LEFT: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>"##.as_bytes();
 
+pub static TL_CLOSE: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"><line x1="3.2" y1="3.2" x2="8.8" y2="8.8"/><line x1="8.8" y1="3.2" x2="3.2" y2="8.8"/></svg>"##.as_bytes();
+pub static TL_MIN: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"><line x1="2.8" y1="6" x2="9.2" y2="6"/></svg>"##.as_bytes();
+pub static TL_MAX: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="#ffffff"><polygon points="2.7,3.6 2.7,9.3 8.4,9.3"/><polygon points="9.3,8.4 9.3,2.7 3.6,2.7"/></svg>"##.as_bytes();
+
 pub static X_ICON: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"##.as_bytes();
 
 pub static HEADPHONES: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>"##.as_bytes();
