@@ -3405,7 +3405,7 @@ impl Render for CosmosApp {
             .flex()
             .flex_col()
             .bg(c(BG_BASE))
-            .font_family("Inter")
+            .font_family("Inter Cosmos")
             .overflow_hidden()
             // Native D3D11 HLSL atmospheric backdrop (full resolution, 0ms startup, true 180 Hz!)
             .child(

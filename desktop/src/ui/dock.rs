@@ -161,7 +161,7 @@ impl Render for DockWindowView {
             .rounded(px(16.))
             .overflow_hidden()
             .bg(c(0x0b0d12ff))
-            .font_family("Inter")
+            .font_family("Inter Cosmos")
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
