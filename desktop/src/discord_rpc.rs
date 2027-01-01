@@ -228,7 +228,13 @@ fn register_discord_launch_scheme(app_id: &str) {
 fn register_discord_launch_scheme(_app_id: &str) {}
 
 #[cfg(target_os = "windows")]
-fn peek_available_bytes(file: &std::fs::File) -> Option<usize> {
+type IpcPipe = std::fs::File;
+
+#[cfg(unix)]
+type IpcPipe = std::os::unix::net::UnixStream;
+
+#[cfg(target_os = "windows")]
+fn peek_available_bytes(file: &IpcPipe) -> Option<usize> {
     use std::os::windows::io::AsRawHandle;
     extern "system" {
         fn PeekNamedPipe(
@@ -259,17 +265,12 @@ fn peek_available_bytes(file: &std::fs::File) -> Option<usize> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn peek_available_bytes(_file: &std::fs::File) -> Option<usize> {
-    Some(0)
-}
-
 fn is_valid_https(u: &str) -> bool {
     u.starts_with("https://") && u.len() <= 250
 }
 
 #[cfg(target_os = "windows")]
-fn open_and_handshake_discord(app_id: &str) -> Result<std::fs::File, Option<String>> {
+fn open_and_handshake_discord(app_id: &str) -> Result<IpcPipe, Option<String>> {
     use std::fs::OpenOptions;
     let mut last_err: Option<String> = None;
     for i in 0..10 {
@@ -289,12 +290,56 @@ fn open_and_handshake_discord(app_id: &str) -> Result<std::fs::File, Option<Stri
     Err(last_err)
 }
 
-#[cfg(not(target_os = "windows"))]
-fn open_and_handshake_discord(_app_id: &str) -> Result<std::fs::File, Option<String>> {
-    Err(None)
+#[cfg(unix)]
+fn open_and_handshake_discord(app_id: &str) -> Result<IpcPipe, Option<String>> {
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for var in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+        if let Ok(val) = std::env::var(var) {
+            if !val.is_empty() {
+                let p = PathBuf::from(&val);
+                if !dirs.contains(&p) {
+                    dirs.push(p.clone());
+                }
+                if var == "XDG_RUNTIME_DIR" {
+                    dirs.push(p.join("app/com.discordapp.Discord"));
+                    dirs.push(p.join("snap.discord"));
+                }
+            }
+        }
+    }
+    let tmp = PathBuf::from("/tmp");
+    if !dirs.contains(&tmp) {
+        dirs.push(tmp);
+    }
+
+    let mut last_err: Option<String> = None;
+    for dir in dirs {
+        for i in 0..10 {
+            let path = dir.join(format!("discord-ipc-{}", i));
+            let Ok(mut stream) = UnixStream::connect(&path) else {
+                continue;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let hs = json!({
+                "v": 1,
+                "client_id": app_id
+            });
+            if write_frame(&mut stream, 0, &hs).is_ok() && read_frame_drain(&mut stream).is_ok() {
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.set_write_timeout(None);
+                return Ok(stream);
+            }
+            last_err = Some("Handshake отклонен".to_string());
+        }
+    }
+    Err(last_err)
 }
 
-fn write_frame(pipe: &mut std::fs::File, opcode: u32, payload: &Value) -> std::io::Result<()> {
+fn write_frame(pipe: &mut IpcPipe, opcode: u32, payload: &Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(payload)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let mut header = [0u8; 8];
@@ -305,7 +350,7 @@ fn write_frame(pipe: &mut std::fs::File, opcode: u32, payload: &Value) -> std::i
     pipe.flush()
 }
 
-fn read_frame_drain(pipe: &mut std::fs::File) -> std::io::Result<(u32, String)> {
+fn read_frame_drain(pipe: &mut IpcPipe) -> std::io::Result<(u32, String)> {
     let mut header = [0u8; 8];
     pipe.read_exact(&mut header)?;
     let op = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
@@ -319,6 +364,37 @@ fn read_frame_drain(pipe: &mut std::fs::File) -> std::io::Result<(u32, String)> 
     let mut buf = vec![0u8; len];
     pipe.read_exact(&mut buf)?;
     Ok((op, String::from_utf8_lossy(&buf).to_string()))
+}
+
+#[cfg(unix)]
+fn try_read_frame_nonblocking(pipe: &mut IpcPipe) -> Result<Option<(u32, String)>, ()> {
+    if pipe.set_nonblocking(true).is_err() {
+        return Err(());
+    }
+    let mut header = [0u8; 8];
+    let res = match pipe.read(&mut header) {
+        Ok(0) => Err(()),
+        Ok(n) => {
+            let _ = pipe.set_nonblocking(false);
+            if n < 8 && pipe.read_exact(&mut header[n..]).is_err() {
+                return Err(());
+            }
+            let op = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+            if len > 256 * 1024 {
+                return Err(());
+            }
+            let mut buf = vec![0u8; len];
+            if pipe.read_exact(&mut buf).is_err() {
+                return Err(());
+            }
+            Ok(Some((op, String::from_utf8_lossy(&buf).to_string())))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+        Err(_) => Err(()),
+    };
+    let _ = pipe.set_nonblocking(false);
+    res
 }
 
 fn build_set_activity_payload(data: &DiscordPresenceData) -> Value {
@@ -352,7 +428,7 @@ fn build_set_activity_payload(data: &DiscordPresenceData) -> Value {
     };
 
     // Discord's desktop UI only enables the `+` chat invite button on `type: 0` (PLAYING)
-    // WITH `party.size = [cur, max]` (`cur < max`) + `secrets.join` (no `buttons`).
+    let mut pipe: Option<IpcPipe> = None;
     // Using `name = title`, `details = artist`, `state = "Слушать вместе"` keeps the card super clean!
     let mut activity = if let Some((join_secret, _digits)) = join_bundle {
         json!({
@@ -483,25 +559,42 @@ fn should_push(
 }
 
 fn drain_incoming_frames(
-    pipe: &mut std::fs::File,
+    pipe: &mut IpcPipe,
     event_tx: &async_channel::Sender<DiscordEvent>,
 ) -> bool {
     let mut alive = true;
     for _ in 0..16 {
-        let avail = match peek_available_bytes(pipe) {
-            Some(n) => n,
-            None => {
+        #[cfg(target_os = "windows")]
+        let (op, text) = {
+            let avail = match peek_available_bytes(pipe) {
+                Some(n) => n,
+                None => {
+                    alive = false;
+                    break;
+                }
+            };
+            if avail < 8 {
+                break;
+            }
+            match read_frame_drain(pipe) {
+                Ok(frame) => frame,
+                Err(_) => {
+                    alive = false;
+                    break;
+                }
+            }
+        };
+
+        #[cfg(unix)]
+        let (op, text) = match try_read_frame_nonblocking(pipe) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(()) => {
                 alive = false;
                 break;
             }
         };
-        if avail < 8 {
-            break;
-        }
-        let Ok((op, text)) = read_frame_drain(pipe) else {
-            alive = false;
-            break;
-        };
+
         if op == 2 {
             // CLOSE frame
             alive = false;
@@ -561,7 +654,7 @@ fn rpc_thread_main(
     status: Arc<Mutex<DiscordStatus>>,
     event_tx: async_channel::Sender<DiscordEvent>,
 ) {
-    let mut pipe: Option<std::fs::File> = None;
+    let mut pipe: Option<IpcPipe> = None;
     let mut connected_app_id = String::new();
     let mut registered_scheme_for = String::new();
     let mut latest = DiscordPresenceData::default();

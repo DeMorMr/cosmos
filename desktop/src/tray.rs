@@ -173,3 +173,80 @@ mod inner {
 
 #[cfg(target_os = "windows")]
 pub use inner::{configure_clean_window, spawn_tray_icon, toggle_maximize_window, TrayEvent};
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug, Clone, Copy)]
+pub enum TrayEvent {
+    ToggleDock,
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn configure_clean_window(_window: &gpui::Window) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn toggle_maximize_window(window: &gpui::Window) {
+    window.zoom_window();
+}
+
+#[cfg(target_os = "linux")]
+pub fn spawn_tray_icon(tx: async_channel::Sender<TrayEvent>) {
+    use ksni::{menu::StandardItem, Icon, MenuItem, Tray, TrayService};
+
+    struct CosmosTray {
+        tx: async_channel::Sender<TrayEvent>,
+        icon: Vec<Icon>,
+    }
+
+    impl Tray for CosmosTray {
+        fn id(&self) -> String {
+            "cosmos-gpui".into()
+        }
+
+        fn title(&self) -> String {
+            "Cosmos".into()
+        }
+
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            self.icon.clone()
+        }
+
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = self.tx.try_send(TrayEvent::ToggleDock);
+        }
+
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            vec![StandardItem {
+                label: "Toggle Dock".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.tx.try_send(TrayEvent::ToggleDock);
+                }),
+                ..Default::default()
+            }
+            .into()]
+        }
+    }
+
+    let icon = image::load_from_memory(include_bytes!("../assets/icons/cosmos.png"))
+        .map(|img| {
+            let rgba = img.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
+            let (width, height) = rgba.dimensions();
+            let mut argb = Vec::with_capacity((width * height * 4) as usize);
+            for px in rgba.pixels() {
+                argb.push(px[3]);
+                argb.push(px[0]);
+                argb.push(px[1]);
+                argb.push(px[2]);
+            }
+            vec![Icon {
+                width: width as i32,
+                height: height as i32,
+                data: argb,
+            }]
+        })
+        .unwrap_or_default();
+
+    TrayService::new(CosmosTray { tx, icon }).spawn();
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn spawn_tray_icon(_tx: async_channel::Sender<TrayEvent>) {}

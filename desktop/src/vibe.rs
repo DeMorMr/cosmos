@@ -1,8 +1,26 @@
 use gpui::Hsla;
+#[cfg(target_os = "windows")]
 use gpui_renderer_d3d11::{
     VIBE_SENTINEL_A_BACKDROP, VIBE_SENTINEL_A_EQ, VIBE_SENTINEL_A_HERO, VIBE_SENTINEL_H,
     VIBE_SENTINEL_L, VIBE_SENTINEL_S,
 };
+#[cfg(target_os = "linux")]
+use gpui_renderer_wgpu::{
+    VIBE_SENTINEL_A_BACKDROP, VIBE_SENTINEL_A_EQ, VIBE_SENTINEL_A_HERO, VIBE_SENTINEL_H,
+    VIBE_SENTINEL_L, VIBE_SENTINEL_S,
+};
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_A_BACKDROP: f32 = 0.0;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_A_EQ: f32 = 0.0;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_A_HERO: f32 = 0.0;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_H: f32 = 0.0;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_L: f32 = 0.0;
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const VIBE_SENTINEL_S: f32 = 0.0;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

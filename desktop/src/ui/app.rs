@@ -3988,21 +3988,41 @@ impl Render for CosmosApp {
             self.vibe_cur_lumen[i] += (target_pal.lumen[i] - self.vibe_cur_lumen[i]) * col_k;
         }
 
-        // Upload real-time uniforms straight to D3D11 cbuffer register(b2) with bass-reactive GIF dither!
-        gpui_renderer_d3d11::set_vibe_params(gpui_renderer_d3d11::VibeShaderParams {
-            time: self.vibe_phase,
-            style: self.vibe_style.index(),
-            intensity: 1.0,
-            dither: 1.0,
-            track_color: self.vibe_cur_track,
-            bass: self.vibe_cur_bass,
-            lumen_color: self.vibe_cur_lumen,
-            bass_punch: self.vibe_bass_punch,
-            mid: metrics.mid,
-            energy: metrics.energy,
-            is_playing: self.vibe_cur_play,
-            _pad: 0.0,
-        });
+        #[cfg(target_os = "windows")]
+        {
+            // Upload real-time uniforms straight to D3D11 cbuffer register(b2) with bass-reactive GIF dither!
+            gpui_renderer_d3d11::set_vibe_params(gpui_renderer_d3d11::VibeShaderParams {
+                time: self.vibe_phase,
+                style: self.vibe_style.index(),
+                intensity: 1.0,
+                dither: 1.0,
+                track_color: self.vibe_cur_track,
+                bass: self.vibe_cur_bass,
+                lumen_color: self.vibe_cur_lumen,
+                bass_punch: self.vibe_bass_punch,
+                mid: metrics.mid,
+                energy: metrics.energy,
+                is_playing: self.vibe_cur_play,
+                _pad: 0.0,
+            });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            gpui_renderer_wgpu::set_vibe_params(gpui_renderer_wgpu::VibeShaderParams {
+                time: self.vibe_phase,
+                style: self.vibe_style.index(),
+                intensity: 1.0,
+                dither: 1.0,
+                track_color: self.vibe_cur_track,
+                bass: self.vibe_cur_bass,
+                lumen_color: self.vibe_cur_lumen,
+                bass_punch: self.vibe_bass_punch,
+                mid: metrics.mid,
+                energy: metrics.energy,
+                is_playing: self.vibe_cur_play,
+                _pad: 0.0,
+            });
+        }
 
         let body = match self.route.clone() {
             Route::Home => render_home(self, cx).into_any_element(),

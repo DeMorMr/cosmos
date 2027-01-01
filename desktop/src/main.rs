@@ -33,12 +33,23 @@ fn main() {
             .expect("failed to build tokio runtime"),
     );
 
+    eprintln!("[cosmos] init backend...");
     let state = AppState::init(&rt).expect("failed to initialize Cosmos backend state");
+    eprintln!("[cosmos] backend ok, starting gpui...");
 
     Application::with_platform(gpui_platform::current_platform(false))
         .with_assets(icons::CosmosIconAssets)
         .run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _window_id| {
+            eprintln!("[cosmos] on_window_closed! windows={}", cx.windows().len());
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         fonts::load_embedded_fonts(cx);
+        eprintln!("[cosmos] fonts ok, opening window...");
+
 
         cx.on_window_closed(|cx, _window_id| {
             // Only quit when the last window closes; Dock window can stay open independently
@@ -52,7 +63,7 @@ fn main() {
         let state_c = state.clone();
         let rt_c = rt.clone();
 
-        cx.open_window(
+        let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(860.), px(560.))),
@@ -65,10 +76,19 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                eprintln!("[cosmos] inside open_window closure...");
                 tray::configure_clean_window(window);
-                cx.new(|cx| CosmosApp::new(state_c, rt_c, window, cx))
+                let app = cx.new(|cx| CosmosApp::new(state_c, rt_c, window, cx));
+                eprintln!("[cosmos] CosmosApp::new done!");
+                app
             },
-        )
+        );
+        cx.spawn(async move |_| {
+            match open_task.await {
+                Ok(_) => eprintln!("[cosmos] open_window Ok!"),
+                Err(err) => eprintln!("[cosmos] open_window error: {err:#}"),
+            }
+        })
         .detach();
 
         cx.activate(true);
