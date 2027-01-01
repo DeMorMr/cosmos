@@ -33,7 +33,9 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libvulkan-dev \
-            libssl-dev
+            libssl-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
