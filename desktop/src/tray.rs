@@ -180,7 +180,33 @@ pub enum TrayEvent {
     ToggleDock,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+pub fn configure_clean_window(_window: &gpui::Window) {
+    let Some(data_dir) = dirs::data_local_dir() else {
+        return;
+    };
+    let icon_dir = data_dir.join("icons/hicolor/256x256/apps");
+    let app_dir = data_dir.join("applications");
+    let icon_path = icon_dir.join("cosmos-gpui.png");
+    let desktop_path = app_dir.join("cosmos-gpui.desktop");
+
+    let _ = std::fs::create_dir_all(&icon_dir);
+    let _ = std::fs::create_dir_all(&app_dir);
+    let _ = std::fs::write(&icon_path, include_bytes!("../assets/icons/cosmos.png"));
+
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "cosmos-gpui".to_string());
+
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=Cosmos\nExec={}\nIcon={}\nCategories=AudioVideo;Audio;Player;\nStartupWMClass=cosmos-gpui\n",
+        exe,
+        icon_path.to_string_lossy()
+    );
+    let _ = std::fs::write(&desktop_path, desktop);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub fn configure_clean_window(_window: &gpui::Window) {}
 
 #[cfg(not(target_os = "windows"))]

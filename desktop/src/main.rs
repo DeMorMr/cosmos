@@ -73,6 +73,7 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
+                app_id: Some("cosmos-gpui".to_string()),
                 ..Default::default()
             },
             move |window, cx| {
