@@ -13,6 +13,9 @@ jobs:
   build-linux:
     name: Build Linux (x86_64)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
 
@@ -37,6 +40,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
 
       - name: Build release
         run: cargo build --release
@@ -48,11 +53,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cosmos-gpui-linux-x86_64
-          path: cosmos-gpui-linux-x86_64.tar.gz
+          path: desktop/cosmos-gpui-linux-x86_64.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
 
@@ -61,6 +69,8 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
 
       - name: Build release
         run: cargo build --release
@@ -73,7 +83,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cosmos-gpui-windows-x86_64
-          path: cosmos-gpui-windows-x86_64.zip
+          path: desktop/cosmos-gpui-windows-x86_64.zip
 
   release:
     name: Publish GitHub Release
